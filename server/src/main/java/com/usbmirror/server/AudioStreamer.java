@@ -163,7 +163,9 @@ public final class AudioStreamer {
                 try {
                     Method setContext = AudioRecord.Builder.class.getMethod("setContext", Context.class);
                     setContext.invoke(builder, FakeContext.get());
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    System.err.println("AudioStreamer: AudioRecord.Builder.setContext failed: " + t.getMessage());
+                    t.printStackTrace(System.err);
                 }
             }
 
@@ -187,6 +189,7 @@ public final class AudioStreamer {
             rec.release();
         } catch (Throwable t) {
             System.err.println("AudioStreamer Builder attempt failed: " + t.getMessage());
+            t.printStackTrace(System.err);
         }
 
         // Fallback: direct AudioRecord constructor with REMOTE_SUBMIX
@@ -205,6 +208,7 @@ public final class AudioStreamer {
             rec.release();
         } catch (Throwable t) {
             System.err.println("AudioStreamer fallback constructor failed: " + t.getMessage());
+            t.printStackTrace(System.err);
         }
         return null;
     }

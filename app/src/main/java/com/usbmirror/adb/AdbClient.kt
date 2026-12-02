@@ -106,7 +106,7 @@ class AdbClient(
         }
     }
 
-    private suspend fun sendPacket(packet: AdbPacket) {
+    private fun sendPacket(packet: AdbPacket) {
         val result = outgoingPackets.trySend(packet)
         if (result.isFailure) {
             throw IOException("ADB connection closed while queuing packet")
@@ -133,6 +133,9 @@ class AdbClient(
                 val header = AdbPacket.parseHeader(headerBytes)
                 if (!header.isValidMagic()) {
                     throw IOException("Invalid ADB packet magic: 0x${header.magic.toString(16)}")
+                }
+                if (header.dataLength < 0) {
+                    throw IOException("Invalid ADB packet length: ${header.dataLength}")
                 }
                 val payload = if (header.dataLength > 0) {
                     transport.readExact(header.dataLength)

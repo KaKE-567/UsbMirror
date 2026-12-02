@@ -2,7 +2,6 @@ package com.usbmirror.server;
 
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
-import android.os.Looper;
 
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
@@ -36,9 +35,7 @@ public final class MirrorServer {
             }
         }
 
-        if (Looper.getMainLooper() == null) {
-            Looper.prepareMainLooper();
-        }
+        FakeContext.initAppProcess();
 
         final AtomicBoolean running = new AtomicBoolean(true);
         final int finalMaxSize = maxSize;

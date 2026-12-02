@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class AdbStream internal constructor(
     val localId: Int,
-    private val sendPacket: suspend (AdbPacket) -> Unit,
+    private val sendPacket: (AdbPacket) -> Unit,
     private val maxPayloadSize: () -> Int,
     private val onCloseLocal: (Int) -> Unit,
 ) : AutoCloseable {
@@ -101,6 +101,10 @@ class AdbStream internal constructor(
     fun asBlockingInputStream(): InputStream = AdbStreamInputStream(this)
 
     suspend fun closeAsync() {
+        close()
+    }
+
+    override fun close() {
         if (closed.compareAndSet(false, true)) {
             incomingChunks.close()
             writeReadyQueue.close()
@@ -110,14 +114,6 @@ class AdbStream internal constructor(
                     sendPacket(AdbPacket(AdbPacket.CMD_CLSE, localId, rId))
                 }
             }
-            onCloseLocal(localId)
-        }
-    }
-
-    override fun close() {
-        if (closed.compareAndSet(false, true)) {
-            incomingChunks.close()
-            writeReadyQueue.close()
             onCloseLocal(localId)
         }
     }

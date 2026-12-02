@@ -110,4 +110,61 @@ class AdbClientTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun streamSyncCloseSendsCmdClseAndClientCloseIsIdempotent() = runBlocking<Unit> {
+        val hostIn = PipedInputStream(64 * 1024)
+        val devOut = PipedOutputStream(hostIn)
+        val devIn = PipedInputStream(64 * 1024)
+        val hostOut = PipedOutputStream(devIn)
+
+        val devTransport = PipedTransport(devIn, devOut)
+        val hostTransport = PipedTransport(hostIn, hostOut)
+
+        val executor = Executors.newSingleThreadExecutor()
+        val devFuture = executor.submit {
+            fun readPacket(): AdbPacket {
+                val hdr = AdbPacket.parseHeader(devTransport.readExact(AdbPacket.HEADER_SIZE))
+                val payload = if (hdr.dataLength > 0) devTransport.readExact(hdr.dataLength) else AdbPacket.EMPTY_BYTES
+                return AdbPacket(hdr.command, hdr.arg0, hdr.arg1, payload)
+            }
+
+            // 1. Accept CNXN immediately without AUTH
+            val cnxn = readPacket()
+            assertEquals(AdbPacket.CMD_CNXN, cnxn.command)
+            devTransport.writeAll(
+                AdbPacket(
+                    AdbPacket.CMD_CNXN,
+                    AdbPacket.VERSION,
+                    65536,
+                    "device::model=Test\u0000".toByteArray(),
+                ).toWireBytes()
+            )
+
+            // 2. Accept OPEN localabstract:usbmirror_video
+            val openPkt = readPacket()
+            assertEquals(AdbPacket.CMD_OPEN, openPkt.command)
+            val localStreamId = openPkt.arg0
+            val remoteStreamId = 99
+            devTransport.writeAll(AdbPacket(AdbPacket.CMD_OKAY, remoteStreamId, localStreamId).toWireBytes())
+
+            // 3. Expect CMD_CLSE when host calls synchronous stream.close()
+            val clsePkt = readPacket()
+            assertEquals(AdbPacket.CMD_CLSE, clsePkt.command)
+            assertEquals(localStreamId, clsePkt.arg0)
+            assertEquals(remoteStreamId, clsePkt.arg1)
+        }
+
+        val client = AdbClient(hostTransport, AdbCrypto.generate())
+        try {
+            client.connect()
+            val stream = client.openStream("localabstract:usbmirror_video")
+            stream.close()
+            devFuture.get()
+        } finally {
+            client.close()
+            client.close()
+            executor.shutdownNow()
+        }
+    }
 }

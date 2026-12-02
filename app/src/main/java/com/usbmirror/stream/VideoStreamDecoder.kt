@@ -34,6 +34,7 @@ class VideoStreamDecoder(
 
         val codecRef = AtomicReference(createAndStartDecoder(currentWidth, currentHeight))
         var configuredWithCsd = false
+        val ptsNormalizer = PtsNormalizer()
         val running = AtomicBoolean(true)
         val reconfiguring = AtomicBoolean(false)
         val fatalDrainError = AtomicReference<Throwable?>(null)
@@ -122,6 +123,7 @@ class VideoStreamDecoder(
                             val old = codecRef.getAndSet(null)
                             releaseCodecSafely(old)
                             configuredWithCsd = false
+                            ptsNormalizer.reset()
                             codecRef.set(createAndStartDecoder(currentWidth, currentHeight))
                         } finally {
                             reconfiguring.set(false)
@@ -131,14 +133,15 @@ class VideoStreamDecoder(
                 }
 
                 val activeCodec = codecRef.get() ?: continue
-                if (!configuredWithCsd && !packet.isConfig && !packet.isKeyFrame) {
+                if (!shouldProcessVideoPacket(configuredWithCsd, packet)) {
                     continue
                 }
-                if (packet.isConfig) {
+                if (packet.isConfig || packet.isKeyFrame) {
                     configuredWithCsd = true
                 }
 
-                queuePacketFully(activeCodec, packet, running, fatalDrainError)
+                val normalizedPtsUs = ptsNormalizer.normalize(packet.ptsUs, packet.isConfig)
+                queuePacketFully(activeCodec, packet, normalizedPtsUs, running, fatalDrainError)
             }
         } finally {
             running.set(false)
@@ -150,6 +153,7 @@ class VideoStreamDecoder(
     private fun queuePacketFully(
         codec: MediaCodec,
         packet: StreamPacket,
+        ptsUs: Long,
         running: AtomicBoolean,
         fatalDrainError: AtomicReference<Throwable?>,
     ) {
@@ -178,9 +182,44 @@ class VideoStreamDecoder(
                 buf.put(packet.payload, offset, toPut)
             }
             val flags = if (offset == 0) baseFlags else 0
-            codec.queueInputBuffer(inIndex, 0, toPut, packet.ptsUs, flags)
+            codec.queueInputBuffer(inIndex, 0, toPut, ptsUs, flags)
             offset += toPut
             if (total == 0) break
+        }
+    }
+
+    internal class PtsNormalizer(
+        private val hostClockUs: () -> Long = { System.nanoTime() / 1000L },
+    ) {
+        private var hasOffset = false
+        private var offsetUs = 0L
+        private var lastPtsUs = 0L
+
+        fun reset() {
+            hasOffset = false
+            offsetUs = 0L
+            lastPtsUs = 0L
+        }
+
+        fun normalize(targetPtsUs: Long, isConfig: Boolean): Long {
+            if (isConfig) return 0L
+            val nowUs = hostClockUs().coerceAtLeast(0L)
+            if (!hasOffset) {
+                offsetUs = nowUs - targetPtsUs
+                hasOffset = true
+            }
+            var candidate = targetPtsUs + offsetUs
+            if (kotlin.math.abs(candidate - nowUs) > MAX_DRIFT_US) {
+                offsetUs = nowUs - targetPtsUs
+                candidate = nowUs
+            }
+            val monotonic = maxOf(candidate.coerceAtLeast(0L), lastPtsUs)
+            lastPtsUs = monotonic
+            return monotonic
+        }
+
+        companion object {
+            private const val MAX_DRIFT_US = 1_000_000L
         }
     }
 
@@ -204,5 +243,10 @@ class VideoStreamDecoder(
 
     companion object {
         private const val TAG = "UsbMirror"
+
+        internal fun shouldProcessVideoPacket(
+            configuredWithCsd: Boolean,
+            packet: StreamPacket,
+        ): Boolean = configuredWithCsd || packet.isConfig || packet.isKeyFrame
     }
 }
