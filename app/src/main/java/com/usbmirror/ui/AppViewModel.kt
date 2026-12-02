@@ -59,6 +59,10 @@ class AppStateHolder(
         settingsRepo.update { it.copy(audioEnabled = enabled) }
     }
 
+    fun setAudioDup(enabled: Boolean) {
+        settingsRepo.update { it.copy(audioDup = enabled) }
+    }
+
     fun setKeepScreenOn(keepOn: Boolean) {
         settingsRepo.update { it.copy(keepScreenOn = keepOn) }
     }

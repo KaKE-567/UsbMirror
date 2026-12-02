@@ -35,6 +35,7 @@ class SharedPreferencesSettingsRepository(
             codec = VideoCodecOption.entries.firstOrNull { it.name == codecName }
                 ?: VideoCodecOption.H264,
             audioEnabled = prefs.getBoolean(KEY_AUDIO_ENABLED, true),
+            audioDup = prefs.getBoolean(KEY_AUDIO_DUP, true),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
         )
     }
@@ -46,6 +47,7 @@ class SharedPreferencesSettingsRepository(
             .putInt(KEY_MAX_FPS, value.maxFps)
             .putString(KEY_CODEC, value.codec.name)
             .putBoolean(KEY_AUDIO_ENABLED, value.audioEnabled)
+            .putBoolean(KEY_AUDIO_DUP, value.audioDup)
             .putBoolean(KEY_KEEP_SCREEN_ON, value.keepScreenOn)
             .apply()
     }
@@ -57,6 +59,7 @@ class SharedPreferencesSettingsRepository(
         private const val KEY_MAX_FPS = "max_fps"
         private const val KEY_CODEC = "codec"
         private const val KEY_AUDIO_ENABLED = "audio_enabled"
+        private const val KEY_AUDIO_DUP = "audio_dup"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     }
 }

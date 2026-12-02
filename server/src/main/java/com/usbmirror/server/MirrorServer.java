@@ -19,6 +19,7 @@ public final class MirrorServer {
         int maxFps = 60;
         String mimeType = "video/avc";
         boolean audioEnabled = true;
+        boolean audioDup = true;
 
         for (String arg : args) {
             if (arg.startsWith("--max-size=")) {
@@ -32,6 +33,8 @@ public final class MirrorServer {
                 mimeType = "hevc".equalsIgnoreCase(codec) ? "video/hevc" : "video/avc";
             } else if (arg.startsWith("--audio=")) {
                 audioEnabled = Boolean.parseBoolean(arg.substring("--audio=".length()));
+            } else if (arg.startsWith("--audio-dup=")) {
+                audioDup = Boolean.parseBoolean(arg.substring("--audio-dup=".length()));
             }
         }
 
@@ -43,6 +46,7 @@ public final class MirrorServer {
         final int finalMaxFps = maxFps;
         final String finalMime = mimeType;
         final boolean finalAudio = audioEnabled;
+        final boolean finalAudioDup = audioDup;
 
         try (LocalServerSocket videoServer = new LocalServerSocket(VIDEO_SOCKET_NAME);
              LocalServerSocket audioServer = finalAudio ? new LocalServerSocket(AUDIO_SOCKET_NAME) : null) {
@@ -79,7 +83,7 @@ public final class MirrorServer {
                 audioThread = new Thread(() -> {
                     try (LocalSocket client = audioServer.accept();
                          DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()))) {
-                        new AudioStreamer(running).stream(out);
+                        new AudioStreamer(running, finalAudioDup).stream(out);
                     } catch (Throwable t) {
                         if (running.get()) {
                             t.printStackTrace(System.err);

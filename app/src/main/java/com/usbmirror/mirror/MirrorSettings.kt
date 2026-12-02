@@ -17,6 +17,7 @@ data class MirrorSettings(
     val maxFps: Int = 60,
     val codec: VideoCodecOption = VideoCodecOption.H264,
     val audioEnabled: Boolean = true,
+    val audioDup: Boolean = true,
     val keepScreenOn: Boolean = true,
 ) {
     val bitRateBps: Int get() = bitRateMbps * 1_000_000

@@ -43,6 +43,7 @@ fun SettingsScreen(
     onSelectMaxFps: (Int) -> Unit,
     onSelectCodec: (VideoCodecOption) -> Unit,
     onToggleAudio: (Boolean) -> Unit,
+    onToggleAudioDup: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -151,6 +152,16 @@ fun SettingsScreen(
                 )
             }
 
+            item(key = "audio_dup", contentType = "switch_row") {
+                SettingSwitchRow(
+                    title = "Play Audio on Both Devices",
+                    subtitle = "Keeps sound playing on the second phone too (Android 13+; falls back to exclusive capture on older Android)",
+                    checked = settings.audioDup,
+                    enabled = settings.audioEnabled,
+                    onCheckedChange = onToggleAudioDup,
+                )
+            }
+
             item(key = "awake", contentType = "switch_row") {
                 SettingSwitchRow(
                     title = "Keep Screen Awake",
@@ -192,6 +203,7 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -216,6 +228,10 @@ private fun SettingSwitchRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }

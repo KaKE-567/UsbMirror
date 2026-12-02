@@ -102,8 +102,13 @@ class MirrorSessionController(
                     if (attempts < MAX_RECONNECT_ATTEMPTS && vendorId != 0 && surface.isValid) {
                         attempts++
                         _state.value = MirrorSessionState.Connecting("USB disconnected — reconnecting ($attempts/$MAX_RECONNECT_ATTEMPTS)…")
+                        if (!hadVideoFrames) {
+                            // Brief backoff so stale USB gadget handles finish tearing down before retry
+                            delay(RECONNECT_SETTLE_DELAY_MS)
+                        }
                         val reattached = awaitMatchingDevice(
                             preferredDeviceId = currentDeviceId,
+                            avoidDeviceId = if (!hadVideoFrames) currentDeviceId else null,
                             vendorId = vendorId,
                             productId = productId,
                             serialNumber = serialNumber,
@@ -129,11 +134,13 @@ class MirrorSessionController(
 
     private suspend fun awaitMatchingDevice(
         preferredDeviceId: Int,
+        avoidDeviceId: Int?,
         vendorId: Int,
         productId: Int,
         serialNumber: String?,
     ): AdbUsbDeviceInfo? {
-        var deadlineMs = System.currentTimeMillis() + RECONNECT_DISCOVERY_TIMEOUT_MS
+        val startMs = System.currentTimeMillis()
+        var deadlineMs = startMs + RECONNECT_DISCOVERY_TIMEOUT_MS
         var permissionRequestedForId: Int? = null
 
         while (System.currentTimeMillis() < deadlineMs && !userStopped) {
@@ -144,21 +151,26 @@ class MirrorSessionController(
                 serialNumber = serialNumber,
             )
             if (match != null) {
-                if (match.hasPermission) {
-                    Log.d(TAG, "Re-acquired matching USB device id=${match.deviceId}")
-                    return match
-                }
-                if (permissionRequestedForId != match.deviceId) {
-                    permissionRequestedForId = match.deviceId
-                    deadlineMs = maxOf(
-                        deadlineMs,
-                        System.currentTimeMillis() + RECONNECT_PERMISSION_GRACE_MS,
-                    )
-                    _state.value = MirrorSessionState.Connecting("Waiting for USB permission…")
-                    usbMonitor.requestPermission(match.deviceId)
+                val waitingForFreshId = avoidDeviceId != null &&
+                    match.deviceId == avoidDeviceId &&
+                    (System.currentTimeMillis() - startMs) < RECONNECT_PREFER_NEW_ID_MS
+                if (!waitingForFreshId) {
+                    if (match.hasPermission) {
+                        Log.d(TAG, "Re-acquired matching USB device id=${match.deviceId}")
+                        return match
+                    }
+                    if (permissionRequestedForId != match.deviceId) {
+                        permissionRequestedForId = match.deviceId
+                        deadlineMs = maxOf(
+                            deadlineMs,
+                            System.currentTimeMillis() + RECONNECT_PERMISSION_GRACE_MS,
+                        )
+                        _state.value = MirrorSessionState.Connecting("Waiting for USB permission…")
+                        usbMonitor.requestPermission(match.deviceId)
+                    }
                 }
             }
-            delay(250L)
+            delay(200L)
         }
         return null
     }
@@ -199,17 +211,16 @@ class MirrorSessionController(
             }
 
             _state.value = MirrorSessionState.Connecting("Starting mirror server…")
-            runCatching {
-                client.runShellCommand("pkill -f '[c]om.usbmirror.server.MirrorServer' || true")
-            }
             val serverCmd = buildString {
+                append("pkill -f '[c]om.usbmirror.server.MirrorServer' >/dev/null 2>&1 || true; ")
                 append("CLASSPATH=").append(REMOTE_SERVER_PATH)
-                append(" app_process / com.usbmirror.server.MirrorServer")
+                append(" exec app_process / com.usbmirror\"\".server.MirrorServer")
                 append(" --max-size=").append(settings.resolutionCap.maxPixels)
                 append(" --bit-rate=").append(settings.bitRateBps)
                 append(" --max-fps=").append(settings.maxFps)
                 append(" --codec=").append(settings.codec.cliArg)
                 append(" --audio=").append(settings.audioEnabled)
+                append(" --audio-dup=").append(settings.audioDup)
             }
             val shellStream = client.openStream("shell:$serverCmd")
 
@@ -241,8 +252,6 @@ class MirrorSessionController(
                 }
             }
 
-            delay(50L)
-
             var videoW = 1080
             var videoH = 1920
             var currentFps = 0
@@ -261,13 +270,15 @@ class MirrorSessionController(
                 )
             }
 
-            val videoStream = client.openStream("localabstract:usbmirror_video")
-            transport.setIdleReadTimeoutMs(STREAM_IDLE_READ_TIMEOUT_MS)
-            val audioStream = if (settings.audioEnabled) {
-                runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull()
+            val videoOpenDeferred = async { client.openStream("localabstract:usbmirror_video") }
+            val audioOpenDeferred = if (settings.audioEnabled) {
+                async { runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull() }
             } else {
                 null
             }
+            val videoStream = videoOpenDeferred.await()
+            transport.setIdleReadTimeoutMs(STREAM_IDLE_READ_TIMEOUT_MS)
+            val audioStream = audioOpenDeferred?.await()
 
             val decoder = VideoStreamDecoder(
                 mimeType = settings.codec.mimeType,
@@ -349,9 +360,11 @@ class MirrorSessionController(
         private const val TAG = "UsbMirror"
         private const val SERVER_ASSET_NAME = "mirror-server.jar"
         private const val REMOTE_SERVER_PATH = "/data/local/tmp/mirror-server.jar"
-        private const val MAX_RECONNECT_ATTEMPTS = 4
+        private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val RECONNECT_DISCOVERY_TIMEOUT_MS = 10_000L
         private const val RECONNECT_PERMISSION_GRACE_MS = 20_000L
+        private const val RECONNECT_SETTLE_DELAY_MS = 500L
+        private const val RECONNECT_PREFER_NEW_ID_MS = 2_500L
         private const val STREAM_IDLE_READ_TIMEOUT_MS = 5_000L
     }
 }

@@ -69,6 +69,7 @@ class AppStateHolderTest {
         holder.setMaxFps(30)
         holder.setCodec(VideoCodecOption.H265)
         holder.setAudioEnabled(false)
+        holder.setAudioDup(false)
         holder.setKeepScreenOn(false)
 
         val updated = holder.settings.value
@@ -77,6 +78,7 @@ class AppStateHolderTest {
         assertEquals(30, updated.maxFps)
         assertEquals(VideoCodecOption.H265, updated.codec)
         assertFalse(updated.audioEnabled)
+        assertFalse(updated.audioDup)
         assertFalse(updated.keepScreenOn)
         assertTrue(holder.isUsbHostSupported)
     }

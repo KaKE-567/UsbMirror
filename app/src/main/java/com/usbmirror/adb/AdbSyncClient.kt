@@ -20,16 +20,13 @@ object AdbSyncClient {
         val stream = client.openStream("sync:")
         try {
             val spec = "$remotePath,$permissionsMode".toByteArray(Charsets.UTF_8)
-            stream.write(syncCommand("SEND", spec.size))
-            stream.write(spec)
+            stream.write(syncFrame("SEND", spec.size, spec, spec.size))
 
             val buffer = ByteArray(MAX_SYNC_DATA)
             while (true) {
                 val read = source.read(buffer)
                 if (read <= 0) break
-                val dataChunk = if (read == buffer.size) buffer else buffer.copyOf(read)
-                stream.write(syncCommand("DATA", read))
-                stream.write(dataChunk)
+                stream.write(syncFrame("DATA", read, buffer, read))
             }
 
             val mtimeSeconds = (System.currentTimeMillis() / 1000L).toInt()
@@ -59,6 +56,16 @@ object AdbSyncClient {
             .order(ByteOrder.LITTLE_ENDIAN)
             .put(idBytes, 0, 4)
             .putInt(arg)
+            .array()
+    }
+
+    private fun syncFrame(id: String, arg: Int, payload: ByteArray, length: Int): ByteArray {
+        val idBytes = id.toByteArray(Charsets.US_ASCII)
+        return ByteBuffer.allocate(8 + length)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .put(idBytes, 0, 4)
+            .putInt(arg)
+            .put(payload, 0, length)
             .array()
     }
 }

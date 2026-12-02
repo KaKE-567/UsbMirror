@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
                                 onSelectMaxFps = stateHolder::setMaxFps,
                                 onSelectCodec = stateHolder::setCodec,
                                 onToggleAudio = stateHolder::setAudioEnabled,
+                                onToggleAudioDup = stateHolder::setAudioDup,
                                 onToggleKeepScreenOn = stateHolder::setKeepScreenOn,
                                 onBack = { backStack.removeLastOrNull() },
                             )
