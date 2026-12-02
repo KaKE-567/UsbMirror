@@ -25,7 +25,7 @@ class VideoStreamDecoder(
     private val onFpsUpdated: (fps: Int) -> Unit,
 ) {
     fun run(rawStream: InputStream) {
-        val input = DataInputStream(BufferedInputStream(rawStream, 64 * 1024))
+        val input = DataInputStream(BufferedInputStream(rawStream, 16 * 1024))
         val header = StreamProtocol.readHeader(input, StreamProtocol.VIDEO_MAGIC)
         var currentWidth = header.arg1
         var currentHeight = header.arg2
@@ -53,9 +53,19 @@ class VideoStreamDecoder(
                     continue
                 }
                 try {
-                    val outIndex = activeCodec.dequeueOutputBuffer(info, 10_000L)
+                    var outIndex = activeCodec.dequeueOutputBuffer(info, 10_000L)
                     if (outIndex >= 0) {
-                        activeCodec.releaseOutputBuffer(outIndex, true)
+                        // Drop any queued intermediate frames so the Surface always displays the newest frame
+                        while (running.get()) {
+                            val nextIndex = activeCodec.dequeueOutputBuffer(info, 0L)
+                            if (nextIndex >= 0) {
+                                activeCodec.releaseOutputBuffer(outIndex, false)
+                                outIndex = nextIndex
+                            } else {
+                                break
+                            }
+                        }
+                        activeCodec.releaseOutputBuffer(outIndex, System.nanoTime())
                         frameCount++
                     }
                     val now = System.currentTimeMillis()
@@ -88,9 +98,11 @@ class VideoStreamDecoder(
                     break
                 }
             }
-        }, "video-drain")
-        drainThread.isDaemon = true
-        drainThread.start()
+        }, "video-drain").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
 
         try {
             while (running.get()) {
@@ -224,13 +236,30 @@ class VideoStreamDecoder(
     }
 
     private fun createAndStartDecoder(width: Int, height: Int): MediaCodec {
-        val decoder = MediaCodec.createDecoderByType(mimeType)
-        val format = MediaFormat.createVideoFormat(mimeType, width, height)
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+        val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+            runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+            }
         }
-        decoder.configure(format, surface, null, 0)
+        var decoder = MediaCodec.createDecoderByType(mimeType)
+        try {
+            decoder.configure(format, surface, null, 0)
+        } catch (_: Throwable) {
+            runCatching { decoder.release() }
+            decoder = MediaCodec.createDecoderByType(mimeType)
+            // Some decoders reject extreme KEY_OPERATING_RATE; fall back to standard low-latency format
+            val fallback = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+                runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+                }
+            }
+            decoder.configure(fallback, surface, null, 0)
+        }
         decoder.start()
         return decoder
     }

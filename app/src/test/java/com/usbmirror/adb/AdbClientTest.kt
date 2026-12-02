@@ -228,4 +228,55 @@ class AdbClientTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun blockingInputStreamDeliversMultipleChunksAndEofInOrder() = runBlocking<Unit> {
+        val hostIn = PipedInputStream(64 * 1024)
+        val devOut = PipedOutputStream(hostIn)
+        val devIn = PipedInputStream(64 * 1024)
+        val hostOut = PipedOutputStream(devIn)
+
+        val devTransport = PipedTransport(devIn, devOut)
+        val hostTransport = PipedTransport(hostIn, hostOut)
+
+        val executor = Executors.newSingleThreadExecutor()
+        val devFuture = executor.submit {
+            fun readPacket(): AdbPacket {
+                val hdr = AdbPacket.parseHeader(devTransport.readExact(AdbPacket.HEADER_SIZE))
+                val payload = if (hdr.dataLength > 0) devTransport.readExact(hdr.dataLength) else AdbPacket.EMPTY_BYTES
+                return AdbPacket(hdr.command, hdr.arg0, hdr.arg1, payload)
+            }
+
+            readPacket() // CNXN
+            devTransport.writeAll(
+                AdbPacket(
+                    AdbPacket.CMD_CNXN,
+                    AdbPacket.VERSION,
+                    65536,
+                    "device::model=Test\u0000".toByteArray(),
+                ).toWireBytes()
+            )
+            val openPkt = readPacket()
+            val localId = openPkt.arg0
+            val remoteId = 42
+            devTransport.writeAll(AdbPacket(AdbPacket.CMD_OKAY, remoteId, localId).toWireBytes())
+            devTransport.writeAll(AdbPacket(AdbPacket.CMD_WRTE, remoteId, localId, "part1-".toByteArray()).toWireBytes())
+            assertEquals(AdbPacket.CMD_OKAY, readPacket().command)
+            devTransport.writeAll(AdbPacket(AdbPacket.CMD_WRTE, remoteId, localId, "part2".toByteArray()).toWireBytes())
+            assertEquals(AdbPacket.CMD_OKAY, readPacket().command)
+            devTransport.writeAll(AdbPacket(AdbPacket.CMD_CLSE, remoteId, localId).toWireBytes())
+        }
+
+        val client = AdbClient(hostTransport, AdbCrypto.generate())
+        try {
+            client.connect()
+            val stream = client.openStream("localabstract:usbmirror_video")
+            val text = stream.asBlockingInputStream().bufferedReader().use { it.readText() }
+            assertEquals("part1-part2", text)
+            devFuture.get()
+        } finally {
+            client.close()
+            executor.shutdownNow()
+        }
+    }
 }

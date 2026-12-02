@@ -3,6 +3,7 @@ package com.usbmirror.server;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.view.Surface;
 
 import java.io.DataOutputStream;
@@ -57,20 +58,28 @@ public final class VideoStreamer {
                     int outIndex = codec.dequeueOutputBuffer(info, 25_000L);
                     long now = System.currentTimeMillis();
                     if (outIndex >= 0) {
-                        ByteBuffer buf = codec.getOutputBuffer(outIndex);
-                        if (buf != null && info.size > 0) {
-                            int flags = 0;
-                            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                flags |= StreamWriter.FLAG_CONFIG;
+                        while (outIndex >= 0 && running.get()) {
+                            ByteBuffer buf = codec.getOutputBuffer(outIndex);
+                            if (buf != null && info.size > 0) {
+                                int flags = 0;
+                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                    flags |= StreamWriter.FLAG_CONFIG;
+                                }
+                                if ((info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                    flags |= StreamWriter.FLAG_KEY_FRAME;
+                                }
+                                writer.writePacket(flags, info.presentationTimeUs, buf, info.offset, info.size);
+                                lastPacketSentMs = System.currentTimeMillis();
                             }
-                            if ((info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
-                                flags |= StreamWriter.FLAG_KEY_FRAME;
+                            codec.releaseOutputBuffer(outIndex, false);
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outIndex = -1;
+                                running.set(false);
+                                break;
                             }
-                            writer.writePacket(flags, info.presentationTimeUs, buf, info.offset, info.size);
-                            lastPacketSentMs = now;
+                            outIndex = codec.dequeueOutputBuffer(info, 0L);
                         }
-                        codec.releaseOutputBuffer(outIndex, false);
-                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        if (!running.get()) {
                             break;
                         }
                     } else if (now - lastPacketSentMs >= 1_500L) {
@@ -78,7 +87,7 @@ public final class VideoStreamer {
                         lastPacketSentMs = now;
                     }
 
-                    if (now - lastOrientationCheckMs >= 250L) {
+                    if (now - lastOrientationCheckMs >= 500L) {
                         lastOrientationCheckMs = now;
                         DisplayHelper.DisplaySize latest = DisplayHelper.getDisplaySize();
                         if (latest.width != curSrcW || latest.height != curSrcH) {
@@ -154,6 +163,18 @@ public final class VideoStreamer {
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
         if (lowLatency) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+                } catch (Throwable ignored) {
+                }
+            }
             try {
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             } catch (Throwable ignored) {

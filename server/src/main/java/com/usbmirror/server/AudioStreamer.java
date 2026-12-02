@@ -53,7 +53,7 @@ public final class AudioStreamer {
         MediaCodec encoder = null;
         boolean headerSent = false;
         try {
-            int bufferSize = Math.max(minBufSize * 2, 16_384);
+            int bufferSize = Math.max(minBufSize, 4_096);
             recorder = createAudioRecord(bufferSize);
             if (recorder == null || recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 System.err.println("AudioStreamer: AudioRecord failed to initialize");
@@ -69,7 +69,7 @@ public final class AudioStreamer {
             );
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
             format.setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE);
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, bufferSize);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(bufferSize, 4_096));
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             encoder.start();
             recorder.startRecording();
@@ -77,7 +77,7 @@ public final class AudioStreamer {
             writer.writeHeader(STREAM_MAGIC, SAMPLE_RATE, CHANNEL_COUNT);
             headerSent = true;
 
-            byte[] pcmBuf = new byte[4096];
+            byte[] pcmBuf = new byte[2_048];
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long startNs = System.nanoTime();
 

@@ -116,10 +116,12 @@ class AdbClient(
     private suspend fun writeLoop() {
         try {
             for (packet in outgoingPackets) {
-                transport.writeAll(packet.toHeaderBytes())
-                if (packet.payload.isNotEmpty()) {
-                    transport.writeAll(packet.payload)
+                val wireBytes = if (packet.payload.isEmpty()) {
+                    packet.toHeaderBytes()
+                } else {
+                    packet.toWireBytes()
                 }
+                transport.writeAll(wireBytes)
             }
         } catch (t: Throwable) {
             failConnection(t)

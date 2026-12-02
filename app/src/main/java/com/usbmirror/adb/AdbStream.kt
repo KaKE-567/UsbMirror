@@ -1,10 +1,13 @@
 package com.usbmirror.adb
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runInterruptible
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -22,7 +25,7 @@ class AdbStream internal constructor(
         internal set
 
     internal val openDeferred = CompletableDeferred<Unit>()
-    internal val incomingChunks = Channel<ByteArray>(capacity = Channel.UNLIMITED)
+    private val incomingChunks = LinkedBlockingQueue<ByteArray>()
     private val writeReadyQueue = Channel<Unit>(capacity = Channel.UNLIMITED)
     private val closed = AtomicBoolean(false)
 
@@ -40,8 +43,8 @@ class AdbStream internal constructor(
     }
 
     internal fun onDataReceived(bytes: ByteArray) {
-        if (bytes.isNotEmpty()) {
-            incomingChunks.trySend(bytes)
+        if (bytes.isNotEmpty() && !closed.get()) {
+            incomingChunks.offer(bytes)
         }
     }
 
@@ -53,7 +56,7 @@ class AdbStream internal constructor(
                     cause ?: IOException("ADB stream $localId closed before opening")
                 )
             }
-            incomingChunks.close()
+            incomingChunks.offer(EOF_MARKER)
             writeReadyQueue.close()
             onCloseLocal(localId)
         }
@@ -79,7 +82,22 @@ class AdbStream internal constructor(
         }
     }
 
-    suspend fun readChunk(): ByteArray? = incomingChunks.receiveCatching().getOrNull()
+    internal fun readChunkBlocking(): ByteArray? {
+        val next = try {
+            incomingChunks.take()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
+        if (next === EOF_MARKER) {
+            incomingChunks.offer(EOF_MARKER)
+            return null
+        }
+        return next
+    }
+
+    suspend fun readChunk(): ByteArray? =
+        runInterruptible(Dispatchers.IO) { readChunkBlocking() }
 
     suspend fun readAllText(): String {
         val chunks = mutableListOf<ByteArray>()
@@ -109,7 +127,7 @@ class AdbStream internal constructor(
             if (!openDeferred.isCompleted) {
                 openDeferred.completeExceptionally(IOException("ADB stream $localId closed"))
             }
-            incomingChunks.close()
+            incomingChunks.offer(EOF_MARKER)
             writeReadyQueue.close()
             val rId = remoteId
             if (rId != 0) {
@@ -136,7 +154,7 @@ class AdbStream internal constructor(
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
             while (currentChunk == null || currentPos >= currentChunk!!.size) {
-                val next = kotlinx.coroutines.runBlocking { stream.readChunk() }
+                val next = stream.readChunkBlocking()
                 if (next == null) {
                     val cause = stream.closeCause
                     if (cause != null) {
@@ -160,5 +178,9 @@ class AdbStream internal constructor(
         override fun close() {
             stream.close()
         }
+    }
+
+    companion object {
+        private val EOF_MARKER = ByteArray(0)
     }
 }

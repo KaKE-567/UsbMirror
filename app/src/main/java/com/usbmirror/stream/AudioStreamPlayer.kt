@@ -40,7 +40,7 @@ class AudioStreamPlayer(
 
     fun run(rawStream: InputStream) {
         onStatusChanged(AudioStatus.CONNECTING)
-        val input = DataInputStream(BufferedInputStream(rawStream, 32 * 1024))
+        val input = DataInputStream(BufferedInputStream(rawStream, 8 * 1024))
         val header = StreamProtocol.readHeader(input, StreamProtocol.AUDIO_MAGIC)
         val sampleRate = header.arg1
         val channelCount = header.arg2
@@ -73,7 +73,7 @@ class AudioStreamPlayer(
             sampleRate,
             channelOut,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(8192)
+        ).coerceAtLeast(4_096)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -89,7 +89,7 @@ class AudioStreamPlayer(
                     .setChannelMask(channelOut)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
@@ -107,6 +107,7 @@ class AudioStreamPlayer(
         ).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
         }
         decoder.configure(format, null, null, 0)
         decoder.start()
@@ -120,6 +121,7 @@ class AudioStreamPlayer(
                 } catch (_: EOFException) {
                     break
                 }
+                if (packet.isKeepalive || packet.payload.isEmpty()) continue
 
                 val inIndex = decoder.dequeueInputBuffer(15_000L)
                 if (inIndex >= 0) {
