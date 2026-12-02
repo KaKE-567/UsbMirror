@@ -95,14 +95,14 @@ fun SettingsScreen(
             item(key = "bitrate", contentType = "chip_group") {
                 SettingChipGroup(
                     title = "Video Bitrate",
-                    subtitle = "Higher bitrate improves sharpness on fast-moving content",
+                    subtitle = "Native automatically matches your phone's resolution and refresh rate",
                 ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (mbps in listOf(4, 8, 12, 16)) {
+                        for (mbps in listOf(0, 4, 8, 12, 16)) {
                             FilterChip(
                                 selected = settings.bitRateMbps == mbps,
                                 onClick = { onSelectBitRateMbps(mbps) },
-                                label = { Text("$mbps Mbps") },
+                                label = { Text(if (mbps == 0) "Native" else "$mbps Mbps") },
                             )
                         }
                     }
@@ -112,14 +112,14 @@ fun SettingsScreen(
             item(key = "fps", contentType = "chip_group") {
                 SettingChipGroup(
                     title = "Target Frame Rate",
-                    subtitle = "60 fps for smooth motion, 30 fps to save battery",
+                    subtitle = "Native uses the second phone's full display refresh rate",
                 ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (fps in listOf(30, 60)) {
+                        for (fps in listOf(0, 30, 60, 120)) {
                             FilterChip(
                                 selected = settings.maxFps == fps,
                                 onClick = { onSelectMaxFps(fps) },
-                                label = { Text("$fps fps") },
+                                label = { Text(if (fps == 0) "Native" else "$fps fps") },
                             )
                         }
                     }

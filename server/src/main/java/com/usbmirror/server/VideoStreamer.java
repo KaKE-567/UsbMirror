@@ -42,14 +42,21 @@ public final class VideoStreamer {
             int curSrcW = displaySize.width;
             int curSrcH = displaySize.height;
 
-            MediaCodec codec = createVideoEncoder(curW, curH);
+            MediaCodec codec = createVideoEncoder(curW, curH, displaySize.refreshRate);
             Surface inputSurface = codec.createInputSurface();
             DisplayHelper.MirrorHandle mirrorHandle =
                     DisplayHelper.createMirrorDisplay(displaySize, curW, curH, inputSurface);
 
             try {
                 codec.start();
-                System.err.println("VideoStreamer: started " + curW + "x" + curH + " codec=" + codec.getName());
+                int loggedFps = maxFps > 0 ? maxFps : displaySize.refreshRate;
+                int loggedBitRate = bitRate > 0 ? bitRate : computeNativeBitRate(curW, curH, loggedFps);
+                System.err.println(
+                        "VideoStreamer: started " + curW + "x" + curH
+                                + " fps=" + loggedFps
+                                + " bitrate=" + (loggedBitRate / 1_000_000) + "Mbps"
+                                + " codec=" + codec.getName()
+                );
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long lastOrientationCheckMs = System.currentTimeMillis();
                 long lastPacketSentMs = lastOrientationCheckMs;
@@ -122,16 +129,20 @@ public final class VideoStreamer {
         }
     }
 
-    private MediaCodec createVideoEncoder(int width, int height) throws IOException {
+    private MediaCodec createVideoEncoder(int width, int height, int displayRefreshRate) throws IOException {
+        int effectiveFps = maxFps > 0 ? maxFps : Math.max(30, displayRefreshRate);
+        int effectiveBitRate = bitRate > 0 ? bitRate : computeNativeBitRate(width, height, effectiveFps);
+
         MediaCodec codec = MediaCodec.createEncoderByType(mimeType);
-        MediaFormat format = buildBaseVideoFormat(width, height, true);
+        MediaFormat format = buildBaseVideoFormat(width, height, effectiveBitRate, effectiveFps, true);
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         } catch (Exception e) {
             System.err.println("VideoStreamer: primary encoder config failed (" + e.getMessage() + "), trying fallback");
             codec.release();
             codec = MediaCodec.createEncoderByType(mimeType);
-            MediaFormat fallback = buildBaseVideoFormat(width, height, false);
+            int fallbackFps = Math.min(effectiveFps, 60);
+            MediaFormat fallback = buildBaseVideoFormat(width, height, effectiveBitRate, fallbackFps, false);
             try {
                 codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             } catch (Exception e2) {
@@ -139,8 +150,8 @@ public final class VideoStreamer {
                 codec.release();
                 codec = MediaCodec.createEncoderByType(mimeType);
                 MediaFormat minimal = MediaFormat.createVideoFormat(mimeType, width, height);
-                minimal.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-                minimal.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+                minimal.setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitRate);
+                minimal.setInteger(MediaFormat.KEY_FRAME_RATE, fallbackFps);
                 minimal.setInteger(
                         MediaFormat.KEY_COLOR_FORMAT,
                         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -152,10 +163,10 @@ public final class VideoStreamer {
         return codec;
     }
 
-    private MediaFormat buildBaseVideoFormat(int width, int height, boolean lowLatency) {
+    private MediaFormat buildBaseVideoFormat(int width, int height, int effectiveBitRate, int effectiveFps, boolean lowLatency) {
         MediaFormat format = MediaFormat.createVideoFormat(mimeType, width, height);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitRate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, effectiveFps);
         format.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -185,5 +196,19 @@ public final class VideoStreamer {
             }
         }
         return format;
+    }
+
+    private static int computeNativeBitRate(int width, int height, int fps) {
+        long pixelsPerSec = (long) width * height * fps;
+        if (pixelsPerSec >= 1080L * 2200L * 90L) {
+            return 20_000_000;
+        }
+        if (pixelsPerSec >= 1080L * 1920L * 50L) {
+            return 16_000_000;
+        }
+        if (pixelsPerSec >= 720L * 1280L * 50L) {
+            return 10_000_000;
+        }
+        return 8_000_000;
     }
 }

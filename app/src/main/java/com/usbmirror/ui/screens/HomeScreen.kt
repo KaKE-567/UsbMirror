@@ -261,11 +261,11 @@ private fun StreamProfileCard(
             ) {
                 AssistChip(
                     onClick = onOpenSettings,
-                    label = { Text("${settings.resolutionCap.label} · ${settings.maxFps}fps") },
+                    label = { Text("${settings.resolutionCap.label} · ${settings.fpsLabel}") },
                 )
                 AssistChip(
                     onClick = onOpenSettings,
-                    label = { Text("${settings.bitRateMbps} Mbps · ${settings.codec.cliArg.uppercase()}") },
+                    label = { Text("${settings.bitRateLabel} · ${settings.codec.cliArg.uppercase()}") },
                 )
                 AssistChip(
                     onClick = onOpenSettings,

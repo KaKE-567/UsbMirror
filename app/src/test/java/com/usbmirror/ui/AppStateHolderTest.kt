@@ -58,6 +58,13 @@ class AppStateHolderTest {
         val repo = FakeSettingsRepository()
         val holder = AppStateHolder(usb, repo)
 
+        val defaults = holder.settings.value
+        assertEquals(ResolutionCap.NATIVE, defaults.resolutionCap)
+        assertEquals(0, defaults.bitRateMbps)
+        assertEquals(0, defaults.maxFps)
+        assertEquals("Native", defaults.bitRateLabel)
+        assertEquals("Native", defaults.fpsLabel)
+
         holder.refreshDevices()
         assertEquals(1, usb.refreshCount)
 

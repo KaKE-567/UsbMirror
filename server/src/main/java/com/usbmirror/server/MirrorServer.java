@@ -14,9 +14,9 @@ public final class MirrorServer {
     private MirrorServer() {}
 
     public static void main(String[] args) {
-        int maxSize = 1920;
-        int bitRate = 8_000_000;
-        int maxFps = 60;
+        int maxSize = 0;
+        int bitRate = 0;
+        int maxFps = 0;
         String mimeType = "video/avc";
         boolean audioEnabled = true;
         boolean audioDup = true;

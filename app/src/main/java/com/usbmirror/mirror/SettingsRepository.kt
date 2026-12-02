@@ -25,13 +25,18 @@ class SharedPreferencesSettingsRepository(
     }
 
     private fun load(): MirrorSettings {
-        val resName = prefs.getString(KEY_RESOLUTION, ResolutionCap.FHD_1080.name)
+        if (prefs.getInt(KEY_PREFS_VERSION, 1) < CURRENT_PREFS_VERSION) {
+            val migrated = MirrorSettings()
+            save(migrated)
+            return migrated
+        }
+        val resName = prefs.getString(KEY_RESOLUTION, ResolutionCap.NATIVE.name)
         val codecName = prefs.getString(KEY_CODEC, VideoCodecOption.H264.name)
         return MirrorSettings(
             resolutionCap = ResolutionCap.entries.firstOrNull { it.name == resName }
-                ?: ResolutionCap.FHD_1080,
-            bitRateMbps = prefs.getInt(KEY_BITRATE_MBPS, 8).coerceIn(2, 24),
-            maxFps = prefs.getInt(KEY_MAX_FPS, 60).let { if (it <= 30) 30 else 60 },
+                ?: ResolutionCap.NATIVE,
+            bitRateMbps = prefs.getInt(KEY_BITRATE_MBPS, 0).let { if (it <= 0) 0 else it.coerceIn(2, 24) },
+            maxFps = prefs.getInt(KEY_MAX_FPS, 0).let { if (it <= 0) 0 else it.coerceIn(24, 144) },
             codec = VideoCodecOption.entries.firstOrNull { it.name == codecName }
                 ?: VideoCodecOption.H264,
             audioEnabled = prefs.getBoolean(KEY_AUDIO_ENABLED, true),
@@ -42,6 +47,7 @@ class SharedPreferencesSettingsRepository(
 
     private fun save(value: MirrorSettings) {
         prefs.edit()
+            .putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
             .putString(KEY_RESOLUTION, value.resolutionCap.name)
             .putInt(KEY_BITRATE_MBPS, value.bitRateMbps)
             .putInt(KEY_MAX_FPS, value.maxFps)
@@ -54,6 +60,8 @@ class SharedPreferencesSettingsRepository(
 
     companion object {
         private const val PREFS_NAME = "usbmirror_settings"
+        private const val CURRENT_PREFS_VERSION = 2
+        private const val KEY_PREFS_VERSION = "prefs_version"
         private const val KEY_RESOLUTION = "resolution"
         private const val KEY_BITRATE_MBPS = "bitrate_mbps"
         private const val KEY_MAX_FPS = "max_fps"

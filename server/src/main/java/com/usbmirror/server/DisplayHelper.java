@@ -16,12 +16,18 @@ public final class DisplayHelper {
         public final int height;
         public final int rotation;
         public final int layerStack;
+        public final int refreshRate;
 
         public DisplaySize(int width, int height, int rotation, int layerStack) {
+            this(width, height, rotation, layerStack, 60);
+        }
+
+        public DisplaySize(int width, int height, int rotation, int layerStack, int refreshRate) {
             this.width = width;
             this.height = height;
             this.rotation = rotation;
             this.layerStack = layerStack;
+            this.refreshRate = refreshRate;
         }
     }
 
@@ -47,7 +53,18 @@ public final class DisplayHelper {
             layerStack = info.getClass().getField("layerStack").getInt(info);
         } catch (NoSuchFieldException ignored) {
         }
-        return new DisplaySize(width, height, rotation, layerStack);
+        int refreshRate = 60;
+        try {
+            Object mode = info.getClass().getMethod("getMode").invoke(info);
+            if (mode != null) {
+                float rate = (float) mode.getClass().getMethod("getRefreshRate").invoke(mode);
+                if (rate >= 24f && rate <= 240f) {
+                    refreshRate = Math.round(rate);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new DisplaySize(width, height, rotation, layerStack, refreshRate);
     }
 
     public static int[] computeTargetSize(int srcW, int srcH, int maxSize) {
