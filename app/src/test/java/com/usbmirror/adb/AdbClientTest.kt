@@ -1,5 +1,6 @@
 package com.usbmirror.adb
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -209,7 +210,7 @@ class AdbClientTest {
         val client = AdbClient(hostTransport, AdbCrypto.generate())
         try {
             client.connect()
-            val pendingOpen = async {
+            val pendingOpen = async(Dispatchers.IO) {
                 client.openStream("localabstract:usbmirror_video")
             }
             assertTrue(openSeen.await(5, TimeUnit.SECONDS))
