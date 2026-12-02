@@ -181,6 +181,7 @@ public final class AudioStreamer {
 
             AudioRecord rec = builder.build();
             if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
+                System.err.println("AudioStreamer: Builder AudioRecord initialized");
                 return rec;
             }
             rec.release();
@@ -198,6 +199,7 @@ public final class AudioStreamer {
                     bufferSize
             );
             if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
+                System.err.println("AudioStreamer: fallback AudioRecord initialized");
                 return rec;
             }
             rec.release();

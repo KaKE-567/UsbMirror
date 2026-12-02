@@ -88,6 +88,7 @@ public final class DisplayHelper {
                     null, "usbmirror", videoWidth, videoHeight, 0, encoderSurface
             );
             if (vd != null) {
+                System.err.println("DisplayHelper: using Path 1 (DisplayManager.createVirtualDisplay)");
                 return vd::release;
             }
         } catch (Throwable ignored) {
@@ -115,6 +116,7 @@ public final class DisplayHelper {
                 scClass.getMethod("closeTransaction").invoke(null);
             }
 
+            System.err.println("DisplayHelper: using Path 2 (SurfaceControl)");
             return () -> {
                 try {
                     scClass.getMethod("destroyDisplay", IBinder.class).invoke(null, displayToken);
@@ -153,10 +155,13 @@ public final class DisplayHelper {
                 cbClass,
                 java.util.concurrent.Executor.class
         );
-        VirtualDisplay vd = (VirtualDisplay) createVdMethod.invoke(dmg, null, null, config, null, null);
+        VirtualDisplay vd = (VirtualDisplay) createVdMethod.invoke(
+                dmg, FakeContext.get(), null, config, null, null
+        );
         if (vd == null) {
             throw new IllegalStateException("Failed to create mirror VirtualDisplay");
         }
+        System.err.println("DisplayHelper: using Path 3 (DisplayManagerGlobal.createVirtualDisplay)");
         return vd::release;
     }
 }

@@ -17,10 +17,18 @@ class UsbTransport private constructor(
     private val usbInterface: UsbInterface,
     private val inEndpoint: UsbEndpoint,
     private val outEndpoint: UsbEndpoint,
+    private val isDeviceStillAttached: () -> Boolean,
 ) : AdbByteTransport {
 
     private var readCache = ByteArray(0)
     private var readCachePos = 0
+
+    @Volatile
+    private var idleReadTimeoutMs: Long = 0L
+
+    fun setIdleReadTimeoutMs(timeoutMs: Long) {
+        idleReadTimeoutMs = timeoutMs
+    }
 
     override fun readExact(length: Int): ByteArray {
         val result = ByteArray(length)
@@ -35,12 +43,26 @@ class UsbTransport private constructor(
         }
 
         val packetBuf = ByteArray(maxOf(inEndpoint.maxPacketSize, 16 * 1024))
+        var idleSinceMs = System.currentTimeMillis()
         while (filled < length) {
-            val n = connection.bulkTransfer(inEndpoint, packetBuf, packetBuf.size, READ_TIMEOUT_MS)
+            val n = connection.bulkTransfer(
+                inEndpoint,
+                packetBuf,
+                packetBuf.size,
+                READ_POLL_TIMEOUT_MS,
+            )
             if (n < 0) {
-                throw IOException("USB bulk read failed (device disconnected or timed out)")
+                if (!isDeviceStillAttached()) {
+                    throw IOException("USB device detached")
+                }
+                val maxIdle = idleReadTimeoutMs
+                if (maxIdle > 0L && System.currentTimeMillis() - idleSinceMs >= maxIdle) {
+                    throw IOException("USB bulk read stalled (no data for ${maxIdle}ms)")
+                }
+                continue
             }
             if (n == 0) continue
+            idleSinceMs = System.currentTimeMillis()
 
             val needed = length - filled
             val toCopy = minOf(n, needed)
@@ -82,7 +104,7 @@ class UsbTransport private constructor(
         const val ADB_CLASS = 0xFF
         const val ADB_SUBCLASS = 0x42
         const val ADB_PROTOCOL = 0x01
-        private const val READ_TIMEOUT_MS = 0 // Wait until data or USB disconnect
+        private const val READ_POLL_TIMEOUT_MS = 1_000
         private const val WRITE_TIMEOUT_MS = 5_000
         private const val MAX_BULK_WRITE = 16 * 1024
 
@@ -125,7 +147,10 @@ class UsbTransport private constructor(
                 connection.close()
                 throw IOException("Failed to claim ADB USB interface")
             }
-            return UsbTransport(connection, iface, inEp, outEp)
+            val deviceName = device.deviceName
+            return UsbTransport(connection, iface, inEp, outEp) {
+                usbManager.deviceList.containsKey(deviceName)
+            }
         }
     }
 }

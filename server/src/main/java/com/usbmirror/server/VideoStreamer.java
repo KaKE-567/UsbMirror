@@ -48,11 +48,14 @@ public final class VideoStreamer {
 
             try {
                 codec.start();
+                System.err.println("VideoStreamer: started " + curW + "x" + curH + " codec=" + codec.getName());
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long lastOrientationCheckMs = System.currentTimeMillis();
+                long lastPacketSentMs = lastOrientationCheckMs;
 
                 while (running.get()) {
                     int outIndex = codec.dequeueOutputBuffer(info, 25_000L);
+                    long now = System.currentTimeMillis();
                     if (outIndex >= 0) {
                         ByteBuffer buf = codec.getOutputBuffer(outIndex);
                         if (buf != null && info.size > 0) {
@@ -64,20 +67,24 @@ public final class VideoStreamer {
                                 flags |= StreamWriter.FLAG_KEY_FRAME;
                             }
                             writer.writePacket(flags, info.presentationTimeUs, buf, info.offset, info.size);
+                            lastPacketSentMs = now;
                         }
                         codec.releaseOutputBuffer(outIndex, false);
                         if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             break;
                         }
+                    } else if (now - lastPacketSentMs >= 1_500L) {
+                        writer.writeKeepalive();
+                        lastPacketSentMs = now;
                     }
 
-                    long now = System.currentTimeMillis();
                     if (now - lastOrientationCheckMs >= 250L) {
                         lastOrientationCheckMs = now;
                         DisplayHelper.DisplaySize latest = DisplayHelper.getDisplaySize();
                         if (latest.width != curSrcW || latest.height != curSrcH) {
                             int[] nextSize = DisplayHelper.computeTargetSize(latest.width, latest.height, maxSize);
                             writer.writeResolutionChange(nextSize[0], nextSize[1]);
+                            lastPacketSentMs = now;
                             break;
                         }
                     }
@@ -108,6 +115,35 @@ public final class VideoStreamer {
 
     private MediaCodec createVideoEncoder(int width, int height) throws IOException {
         MediaCodec codec = MediaCodec.createEncoderByType(mimeType);
+        MediaFormat format = buildBaseVideoFormat(width, height, true);
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        } catch (Exception e) {
+            System.err.println("VideoStreamer: primary encoder config failed (" + e.getMessage() + "), trying fallback");
+            codec.release();
+            codec = MediaCodec.createEncoderByType(mimeType);
+            MediaFormat fallback = buildBaseVideoFormat(width, height, false);
+            try {
+                codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (Exception e2) {
+                System.err.println("VideoStreamer: repeat-frame fallback failed (" + e2.getMessage() + "), trying bare format");
+                codec.release();
+                codec = MediaCodec.createEncoderByType(mimeType);
+                MediaFormat minimal = MediaFormat.createVideoFormat(mimeType, width, height);
+                minimal.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
+                minimal.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+                minimal.setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                );
+                minimal.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+                codec.configure(minimal, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            }
+        }
+        return codec;
+    }
+
+    private MediaFormat buildBaseVideoFormat(int width, int height, boolean lowLatency) {
         MediaFormat format = MediaFormat.createVideoFormat(mimeType, width, height);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
@@ -117,30 +153,16 @@ public final class VideoStreamer {
         );
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
-        try {
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        } catch (Throwable ignored) {
+        if (lowLatency) {
+            try {
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            } catch (Throwable ignored) {
+            }
+            try {
+                format.setInteger(MediaFormat.KEY_LATENCY, 0);
+            } catch (Throwable ignored) {
+            }
         }
-        try {
-            format.setInteger(MediaFormat.KEY_LATENCY, 0);
-        } catch (Throwable ignored) {
-        }
-        try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        } catch (Exception e) {
-            codec.release();
-            // Fallback without optional low-latency keys
-            codec = MediaCodec.createEncoderByType(mimeType);
-            MediaFormat fallback = MediaFormat.createVideoFormat(mimeType, width, height);
-            fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-            fallback.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
-            fallback.setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-            );
-            fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
-            codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        }
-        return codec;
+        return format;
     }
 }

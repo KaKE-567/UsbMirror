@@ -133,7 +133,7 @@ class MirrorSessionController(
         productId: Int,
         serialNumber: String?,
     ): AdbUsbDeviceInfo? {
-        val deadlineMs = System.currentTimeMillis() + RECONNECT_DISCOVERY_TIMEOUT_MS
+        var deadlineMs = System.currentTimeMillis() + RECONNECT_DISCOVERY_TIMEOUT_MS
         var permissionRequestedForId: Int? = null
 
         while (System.currentTimeMillis() < deadlineMs && !userStopped) {
@@ -150,6 +150,10 @@ class MirrorSessionController(
                 }
                 if (permissionRequestedForId != match.deviceId) {
                     permissionRequestedForId = match.deviceId
+                    deadlineMs = maxOf(
+                        deadlineMs,
+                        System.currentTimeMillis() + RECONNECT_PERMISSION_GRACE_MS,
+                    )
                     _state.value = MirrorSessionState.Connecting("Waiting for USB permission…")
                     usbMonitor.requestPermission(match.deviceId)
                 }
@@ -258,6 +262,7 @@ class MirrorSessionController(
             }
 
             val videoStream = client.openStream("localabstract:usbmirror_video")
+            transport.setIdleReadTimeoutMs(STREAM_IDLE_READ_TIMEOUT_MS)
             val audioStream = if (settings.audioEnabled) {
                 runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull()
             } else {
@@ -345,6 +350,8 @@ class MirrorSessionController(
         private const val SERVER_ASSET_NAME = "mirror-server.jar"
         private const val REMOTE_SERVER_PATH = "/data/local/tmp/mirror-server.jar"
         private const val MAX_RECONNECT_ATTEMPTS = 4
-        private const val RECONNECT_DISCOVERY_TIMEOUT_MS = 8_000L
+        private const val RECONNECT_DISCOVERY_TIMEOUT_MS = 10_000L
+        private const val RECONNECT_PERMISSION_GRACE_MS = 20_000L
+        private const val STREAM_IDLE_READ_TIMEOUT_MS = 5_000L
     }
 }

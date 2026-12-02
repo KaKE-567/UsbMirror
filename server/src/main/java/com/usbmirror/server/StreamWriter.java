@@ -8,6 +8,7 @@ public final class StreamWriter {
     public static final int FLAG_CONFIG = 1;
     public static final int FLAG_KEY_FRAME = 2;
     public static final int FLAG_RESOLUTION_CHANGE = 4;
+    public static final int FLAG_KEEPALIVE = 8;
 
     private final DataOutputStream out;
 
@@ -41,6 +42,13 @@ public final class StreamWriter {
         out.writeInt(8);
         out.writeInt(width);
         out.writeInt(height);
+        out.flush();
+    }
+
+    public synchronized void writeKeepalive() throws IOException {
+        out.writeInt(FLAG_KEEPALIVE);
+        out.writeLong(0L);
+        out.writeInt(0);
         out.flush();
     }
 }

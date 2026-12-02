@@ -19,6 +19,7 @@ data class StreamPacket(
     val isConfig: Boolean get() = (flags and FLAG_CONFIG) != 0
     val isKeyFrame: Boolean get() = (flags and FLAG_KEY_FRAME) != 0
     val isResolutionChange: Boolean get() = (flags and FLAG_RESOLUTION_CHANGE) != 0
+    val isKeepalive: Boolean get() = (flags and FLAG_KEEPALIVE) != 0
 
     fun parseResolution(): Pair<Int, Int>? {
         if (!isResolutionChange || payload.size < 8) return null
@@ -43,6 +44,7 @@ data class StreamPacket(
         const val FLAG_CONFIG = 1
         const val FLAG_KEY_FRAME = 2
         const val FLAG_RESOLUTION_CHANGE = 4
+        const val FLAG_KEEPALIVE = 8
     }
 }
 

@@ -33,6 +33,11 @@ class StreamProtocolTest {
             out.writeInt(8)
             out.writeInt(2400)
             out.writeInt(1080)
+
+            // Keepalive packet
+            out.writeInt(StreamPacket.FLAG_KEEPALIVE)
+            out.writeLong(0L)
+            out.writeInt(0)
         }
 
         val input = DataInputStream(ByteArrayInputStream(baos.toByteArray()))
@@ -48,6 +53,10 @@ class StreamProtocolTest {
         val p2 = StreamProtocol.readPacket(input)
         assertTrue(p2.isResolutionChange)
         assertEquals(2400 to 1080, p2.parseResolution())
+
+        val p3 = StreamProtocol.readPacket(input)
+        assertTrue(p3.isKeepalive)
+        assertEquals(0, p3.payload.size)
     }
 
     @Test

@@ -11,6 +11,8 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -35,10 +37,13 @@ class VideoStreamDecoder(
         val running = AtomicBoolean(true)
         val reconfiguring = AtomicBoolean(false)
         val fatalDrainError = AtomicReference<Throwable?>(null)
+        val rxPackets = AtomicInteger(0)
+        val rxBytes = AtomicLong(0L)
 
         val drainThread = Thread({
             val info = MediaCodec.BufferInfo()
             var frameCount = 0
+            var windowCount = 0
             var windowStartMs = System.currentTimeMillis()
             while (running.get()) {
                 val activeCodec = codecRef.get()
@@ -51,12 +56,18 @@ class VideoStreamDecoder(
                     if (outIndex >= 0) {
                         activeCodec.releaseOutputBuffer(outIndex, true)
                         frameCount++
-                        val now = System.currentTimeMillis()
-                        if (now - windowStartMs >= 1000L) {
-                            onFpsUpdated(frameCount)
-                            frameCount = 0
-                            windowStartMs = now
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - windowStartMs >= 1000L) {
+                        onFpsUpdated(frameCount)
+                        windowCount++
+                        if (windowCount % 2 == 0) {
+                            val pkts = rxPackets.getAndSet(0)
+                            val kb = rxBytes.getAndSet(0L) / 1024L
+                            Log.d(TAG, "Video stats: fps=$frameCount rxPkts=$pkts rxKB=$kb")
                         }
+                        frameCount = 0
+                        windowStartMs = now
                     }
                 } catch (e: IllegalStateException) {
                     if (reconfiguring.get() || !running.get()) {
@@ -90,6 +101,13 @@ class VideoStreamDecoder(
 
                 fatalDrainError.get()?.let { err ->
                     throw IOException("Video decoder failed: ${err.message}", err)
+                }
+
+                rxPackets.incrementAndGet()
+                rxBytes.addAndGet(packet.payload.size.toLong())
+
+                if (packet.isKeepalive) {
+                    continue
                 }
 
                 if (packet.isResolutionChange) {
