@@ -195,6 +195,9 @@ class MirrorSessionController(
             }
 
             _state.value = MirrorSessionState.Connecting("Starting mirror server…")
+            runCatching {
+                client.runShellCommand("pkill -f '[c]om.usbmirror.server.MirrorServer' || true")
+            }
             val serverCmd = buildString {
                 append("CLASSPATH=").append(REMOTE_SERVER_PATH)
                 append(" app_process / com.usbmirror.server.MirrorServer")

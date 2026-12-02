@@ -36,7 +36,7 @@ class UsbTransport private constructor(
 
         val packetBuf = ByteArray(maxOf(inEndpoint.maxPacketSize, 16 * 1024))
         while (filled < length) {
-            val n = connection.bulkTransfer(inEndpoint, packetBuf, packetBuf.size, TRANSFER_TIMEOUT_MS)
+            val n = connection.bulkTransfer(inEndpoint, packetBuf, packetBuf.size, READ_TIMEOUT_MS)
             if (n < 0) {
                 throw IOException("USB bulk read failed (device disconnected or timed out)")
             }
@@ -64,16 +64,12 @@ class UsbTransport private constructor(
                 bytes,
                 offset,
                 chunkLen,
-                TRANSFER_TIMEOUT_MS,
+                WRITE_TIMEOUT_MS,
             )
             if (transferred < 0) {
                 throw IOException("USB bulk write failed ($transferred)")
             }
             offset += transferred
-        }
-        // Send ZLP if payload is an exact multiple of maxPacketSize
-        if (bytes.isNotEmpty() && bytes.size % outEndpoint.maxPacketSize == 0) {
-            connection.bulkTransfer(outEndpoint, ByteArray(0), 0, TRANSFER_TIMEOUT_MS)
         }
     }
 
@@ -86,7 +82,8 @@ class UsbTransport private constructor(
         const val ADB_CLASS = 0xFF
         const val ADB_SUBCLASS = 0x42
         const val ADB_PROTOCOL = 0x01
-        private const val TRANSFER_TIMEOUT_MS = 0 // Wait indefinitely until data or disconnect
+        private const val READ_TIMEOUT_MS = 0 // Wait until data or USB disconnect
+        private const val WRITE_TIMEOUT_MS = 5_000
         private const val MAX_BULK_WRITE = 16 * 1024
 
         fun findAdbInterface(device: UsbDevice): UsbInterface? {

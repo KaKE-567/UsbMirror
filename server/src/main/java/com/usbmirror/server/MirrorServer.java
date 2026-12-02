@@ -62,6 +62,16 @@ public final class MirrorServer {
                 } catch (Throwable ignored) {
                 } finally {
                     running.set(false);
+                    try {
+                        videoServer.close();
+                    } catch (Throwable ignored) {
+                    }
+                    if (audioServer != null) {
+                        try {
+                            audioServer.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 }
             }, "stdin-watcher");
             stdinWatcher.setDaemon(true);
@@ -88,6 +98,7 @@ public final class MirrorServer {
                 if (audioThread != null) {
                     audioThread.join(1000L);
                 }
+                System.exit(0);
             }
         } catch (Throwable t) {
             t.printStackTrace(System.err);

@@ -6,12 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,6 +25,7 @@ interface AdbByteTransport : AutoCloseable {
 
 /**
  * Full ADB client over [AdbByteTransport], handling RSA auth handshake and multiplexed streams.
+ * Uses dedicated reader and writer loops so USB IN draining never stalls on USB OUT writes.
  */
 class AdbClient(
     private val transport: AdbByteTransport,
@@ -51,15 +51,17 @@ class AdbClient(
         private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeMutex = Mutex()
+    private val outgoingPackets = Channel<AdbPacket>(capacity = Channel.UNLIMITED)
     private val nextLocalId = AtomicInteger(1)
     private val streams = ConcurrentHashMap<Int, AdbStream>()
     private val connectDeferred = CompletableDeferred<Unit>()
     private var readerJob: Job? = null
+    private var writerJob: Job? = null
     private var signatureAttempted = false
 
     suspend fun connect() {
         _authState.value = AuthState.CONNECTING
+        writerJob = scope.launch { writeLoop() }
         readerJob = scope.launch { readLoop() }
 
         val banner = "host::usbmirror\u0000".toByteArray(Charsets.UTF_8)
@@ -105,11 +107,22 @@ class AdbClient(
     }
 
     private suspend fun sendPacket(packet: AdbPacket) {
-        writeMutex.withLock {
-            transport.writeAll(packet.toHeaderBytes())
-            if (packet.payload.isNotEmpty()) {
-                transport.writeAll(packet.payload)
+        val result = outgoingPackets.trySend(packet)
+        if (result.isFailure) {
+            throw IOException("ADB connection closed while queuing packet")
+        }
+    }
+
+    private suspend fun writeLoop() {
+        try {
+            for (packet in outgoingPackets) {
+                transport.writeAll(packet.toHeaderBytes())
+                if (packet.payload.isNotEmpty()) {
+                    transport.writeAll(packet.payload)
+                }
             }
+        } catch (t: Throwable) {
+            failConnection(t)
         }
     }
 
@@ -179,14 +192,20 @@ class AdbClient(
                 }
             }
         } catch (t: Throwable) {
-            _authState.value = AuthState.DISCONNECTED
-            val err = if (t is IOException) t else IOException("ADB connection failed", t)
-            if (!connectDeferred.isCompleted) {
-                connectDeferred.completeExceptionally(err)
-            }
-            streams.values.forEach { it.onRemoteClose(err) }
-            streams.clear()
+            failConnection(t)
         }
+    }
+
+    private fun failConnection(t: Throwable) {
+        _authState.value = AuthState.DISCONNECTED
+        val err = if (t is IOException) t else IOException("ADB connection failed: ${t.message}", t)
+        if (!connectDeferred.isCompleted) {
+            connectDeferred.completeExceptionally(err)
+        }
+        outgoingPackets.close(err)
+        streams.values.forEach { it.onRemoteClose(err) }
+        streams.clear()
+        runCatching { transport.close() }
     }
 
     private suspend fun handleAuth(authType: Int, payload: ByteArray) {
@@ -217,10 +236,12 @@ class AdbClient(
 
     override fun close() {
         _authState.value = AuthState.DISCONNECTED
+        outgoingPackets.close()
         streams.values.forEach { it.close() }
         streams.clear()
         runCatching { transport.close() }
         readerJob?.cancel()
+        writerJob?.cancel()
         scope.cancel()
     }
 }

@@ -3,10 +3,12 @@ package com.usbmirror.stream
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
+import android.util.Log
 import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -25,11 +27,14 @@ class VideoStreamDecoder(
         val header = StreamProtocol.readHeader(input, StreamProtocol.VIDEO_MAGIC)
         var currentWidth = header.arg1
         var currentHeight = header.arg2
+        Log.d(TAG, "Video stream started: ${currentWidth}x${currentHeight} ($mimeType)")
         onResolutionChanged(currentWidth, currentHeight)
 
         val codecRef = AtomicReference(createAndStartDecoder(currentWidth, currentHeight))
         var configuredWithCsd = false
         val running = AtomicBoolean(true)
+        val reconfiguring = AtomicBoolean(false)
+        val fatalDrainError = AtomicReference<Throwable?>(null)
 
         val drainThread = Thread({
             val info = MediaCodec.BufferInfo()
@@ -37,7 +42,7 @@ class VideoStreamDecoder(
             var windowStartMs = System.currentTimeMillis()
             while (running.get()) {
                 val activeCodec = codecRef.get()
-                if (activeCodec == null) {
+                if (activeCodec == null || reconfiguring.get()) {
                     Thread.sleep(5L)
                     continue
                 }
@@ -53,10 +58,21 @@ class VideoStreamDecoder(
                             windowStartMs = now
                         }
                     }
-                } catch (_: IllegalStateException) {
-                    // Codec is being reconfigured for rotation change
-                    Thread.sleep(5L)
-                } catch (_: Throwable) {
+                } catch (e: IllegalStateException) {
+                    if (reconfiguring.get() || !running.get()) {
+                        Thread.sleep(5L)
+                    } else {
+                        Log.e(TAG, "Video decoder drain failed", e)
+                        fatalDrainError.compareAndSet(null, e)
+                        running.set(false)
+                        break
+                    }
+                } catch (t: Throwable) {
+                    if (running.get()) {
+                        Log.e(TAG, "Video decoder drain error", t)
+                        fatalDrainError.compareAndSet(null, t)
+                        running.set(false)
+                    }
                     break
                 }
             }
@@ -72,16 +88,26 @@ class VideoStreamDecoder(
                     break
                 }
 
+                fatalDrainError.get()?.let { err ->
+                    throw IOException("Video decoder failed: ${err.message}", err)
+                }
+
                 if (packet.isResolutionChange) {
                     val newSize = packet.parseResolution()
                     if (newSize != null) {
                         currentWidth = newSize.first
                         currentHeight = newSize.second
+                        Log.d(TAG, "Video resolution changed: ${currentWidth}x${currentHeight}")
                         onResolutionChanged(currentWidth, currentHeight)
-                        val old = codecRef.getAndSet(null)
-                        releaseCodecSafely(old)
-                        configuredWithCsd = false
-                        codecRef.set(createAndStartDecoder(currentWidth, currentHeight))
+                        reconfiguring.set(true)
+                        try {
+                            val old = codecRef.getAndSet(null)
+                            releaseCodecSafely(old)
+                            configuredWithCsd = false
+                            codecRef.set(createAndStartDecoder(currentWidth, currentHeight))
+                        } finally {
+                            reconfiguring.set(false)
+                        }
                     }
                     continue
                 }
@@ -94,23 +120,7 @@ class VideoStreamDecoder(
                     configuredWithCsd = true
                 }
 
-                val inIndex = activeCodec.dequeueInputBuffer(50_000L)
-                if (inIndex >= 0) {
-                    val buf = activeCodec.getInputBuffer(inIndex)
-                    if (buf != null) {
-                        buf.clear()
-                        val toPut = minOf(packet.payload.size, buf.remaining())
-                        buf.put(packet.payload, 0, toPut)
-                        val flags = if (packet.isConfig) {
-                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG
-                        } else if (packet.isKeyFrame) {
-                            MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        } else {
-                            0
-                        }
-                        activeCodec.queueInputBuffer(inIndex, 0, toPut, packet.ptsUs, flags)
-                    }
-                }
+                queuePacketFully(activeCodec, packet, running, fatalDrainError)
             }
         } finally {
             running.set(false)
@@ -119,9 +129,47 @@ class VideoStreamDecoder(
         }
     }
 
+    private fun queuePacketFully(
+        codec: MediaCodec,
+        packet: StreamPacket,
+        running: AtomicBoolean,
+        fatalDrainError: AtomicReference<Throwable?>,
+    ) {
+        val baseFlags = if (packet.isConfig) {
+            MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+        } else if (packet.isKeyFrame) {
+            MediaCodec.BUFFER_FLAG_KEY_FRAME
+        } else {
+            0
+        }
+
+        var offset = 0
+        val total = packet.payload.size
+        while (running.get() && (offset < total || total == 0)) {
+            fatalDrainError.get()?.let { err ->
+                throw IOException("Video decoder failed: ${err.message}", err)
+            }
+            val inIndex = codec.dequeueInputBuffer(20_000L)
+            if (inIndex < 0) continue
+
+            val buf = codec.getInputBuffer(inIndex) ?: continue
+            buf.clear()
+            val remaining = buf.remaining()
+            val toPut = minOf(total - offset, remaining)
+            if (toPut > 0) {
+                buf.put(packet.payload, offset, toPut)
+            }
+            val flags = if (offset == 0) baseFlags else 0
+            codec.queueInputBuffer(inIndex, 0, toPut, packet.ptsUs, flags)
+            offset += toPut
+            if (total == 0) break
+        }
+    }
+
     private fun createAndStartDecoder(width: Int, height: Int): MediaCodec {
         val decoder = MediaCodec.createDecoderByType(mimeType)
         val format = MediaFormat.createVideoFormat(mimeType, width, height)
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
         }
@@ -134,5 +182,9 @@ class VideoStreamDecoder(
         if (decoder == null) return
         runCatching { decoder.stop() }
         runCatching { decoder.release() }
+    }
+
+    companion object {
+        private const val TAG = "UsbMirror"
     }
 }
