@@ -1,6 +1,8 @@
 package com.usbmirror.ui.screens
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,8 +49,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -70,6 +75,8 @@ fun MirrorScreen(
     val state by sessionController.state.collectAsStateWithLifecycle()
     val isMuted by sessionController.isMuted.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val activity = context as? Activity
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var showHud by remember { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
@@ -80,9 +87,16 @@ fun MirrorScreen(
         label = "hudAlpha",
     )
 
+    // Restore unlocked sensor orientation when leaving the mirror screen
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     // Manage immersive system bars cleanly and restore on leave
     DisposableEffect(isFullscreen) {
-        val window = (context as? Activity)?.window
+        val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (controller != null) {
             controller.systemBarsBehavior =
@@ -255,11 +269,17 @@ fun MirrorScreen(
                     )
                 }
 
-                Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 4.dp),
+                ) {
                     Text(
                         text = deviceName,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val subtitle = when (val s = state) {
                         is MirrorSessionState.Streaming -> {
@@ -279,6 +299,8 @@ fun MirrorScreen(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFCBD5E1),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -293,6 +315,25 @@ fun MirrorScreen(
                             contentDescription = if (isMuted) "Unmute audio" else "Mute audio",
                         )
                     }
+                }
+
+                IconButton(
+                    onClick = {
+                        activity?.requestedOrientation = if (isLandscape) {
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ScreenRotation,
+                        contentDescription = if (isLandscape) {
+                            "Switch to portrait"
+                        } else {
+                            "Switch to landscape"
+                        },
+                    )
                 }
 
                 IconButton(onClick = { isFullscreen = !isFullscreen }) {
