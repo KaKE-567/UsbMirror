@@ -37,7 +37,7 @@ class AdbClientTest {
     }
 
     @Test
-    fun handshakePromptsForRsaKeyWhenSignatureUnrecognizedAndOpensShellStream() = runBlocking {
+    fun handshakePromptsForRsaKeyWhenSignatureUnrecognizedAndOpensShellStream() = runBlocking<Unit> {
         val hostIn = PipedInputStream(64 * 1024)
         val devOut = PipedOutputStream(hostIn)
         val devIn = PipedInputStream(64 * 1024)
