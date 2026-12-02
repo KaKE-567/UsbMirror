@@ -1,0 +1,7 @@
+<resources>
+    <!-- Android ADB USB interface: Vendor-specific (255), ADB subclass (66), ADB protocol (1) -->
+    <usb-device
+        class="255"
+        subclass="66"
+        protocol="1" />
+</resources>

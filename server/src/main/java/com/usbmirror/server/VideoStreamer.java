@@ -1,0 +1,146 @@
+package com.usbmirror.server;
+
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.view.Surface;
+
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class VideoStreamer {
+    public static final int STREAM_MAGIC = 0x5553424D; // "USBM"
+
+    private final int maxSize;
+    private final int bitRate;
+    private final int maxFps;
+    private final String mimeType;
+    private final AtomicBoolean running;
+
+    public VideoStreamer(int maxSize, int bitRate, int maxFps, String mimeType, AtomicBoolean running) {
+        this.maxSize = maxSize;
+        this.bitRate = bitRate;
+        this.maxFps = maxFps;
+        this.mimeType = mimeType;
+        this.running = running;
+    }
+
+    public void stream(DataOutputStream rawOut) throws Exception {
+        StreamWriter writer = new StreamWriter(rawOut);
+        DisplayHelper.DisplaySize displaySize = DisplayHelper.getDisplaySize();
+        int[] videoSize = DisplayHelper.computeTargetSize(displaySize.width, displaySize.height, maxSize);
+        writer.writeHeader(STREAM_MAGIC, videoSize[0], videoSize[1]);
+
+        while (running.get()) {
+            displaySize = DisplayHelper.getDisplaySize();
+            videoSize = DisplayHelper.computeTargetSize(displaySize.width, displaySize.height, maxSize);
+            int curW = videoSize[0];
+            int curH = videoSize[1];
+            int curSrcW = displaySize.width;
+            int curSrcH = displaySize.height;
+
+            MediaCodec codec = createVideoEncoder(curW, curH);
+            Surface inputSurface = codec.createInputSurface();
+            DisplayHelper.MirrorHandle mirrorHandle =
+                    DisplayHelper.createMirrorDisplay(displaySize, curW, curH, inputSurface);
+
+            try {
+                codec.start();
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                long lastOrientationCheckMs = System.currentTimeMillis();
+
+                while (running.get()) {
+                    int outIndex = codec.dequeueOutputBuffer(info, 25_000L);
+                    if (outIndex >= 0) {
+                        ByteBuffer buf = codec.getOutputBuffer(outIndex);
+                        if (buf != null && info.size > 0) {
+                            int flags = 0;
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                flags |= StreamWriter.FLAG_CONFIG;
+                            }
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                flags |= StreamWriter.FLAG_KEY_FRAME;
+                            }
+                            writer.writePacket(flags, info.presentationTimeUs, buf, info.offset, info.size);
+                        }
+                        codec.releaseOutputBuffer(outIndex, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            break;
+                        }
+                    }
+
+                    long now = System.currentTimeMillis();
+                    if (now - lastOrientationCheckMs >= 250L) {
+                        lastOrientationCheckMs = now;
+                        DisplayHelper.DisplaySize latest = DisplayHelper.getDisplaySize();
+                        if (latest.width != curSrcW || latest.height != curSrcH) {
+                            int[] nextSize = DisplayHelper.computeTargetSize(latest.width, latest.height, maxSize);
+                            writer.writeResolutionChange(nextSize[0], nextSize[1]);
+                            break;
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                running.set(false);
+                throw e;
+            } finally {
+                try {
+                    mirrorHandle.close();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    codec.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    codec.release();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    inputSurface.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private MediaCodec createVideoEncoder(int width, int height) throws IOException {
+        MediaCodec codec = MediaCodec.createEncoderByType(mimeType);
+        MediaFormat format = MediaFormat.createVideoFormat(mimeType, width, height);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+        format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        );
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+        try {
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+        } catch (Throwable ignored) {
+        }
+        try {
+            format.setInteger(MediaFormat.KEY_LATENCY, 0);
+        } catch (Throwable ignored) {
+        }
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        } catch (Exception e) {
+            codec.release();
+            // Fallback without optional low-latency keys
+            codec = MediaCodec.createEncoderByType(mimeType);
+            MediaFormat fallback = MediaFormat.createVideoFormat(mimeType, width, height);
+            fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
+            fallback.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+            fallback.setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+            );
+            fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        }
+        return codec;
+    }
+}
