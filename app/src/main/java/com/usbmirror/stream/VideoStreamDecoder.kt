@@ -71,7 +71,7 @@ class VideoStreamDecoder(
                         windowStartMs = now
                     }
                 } catch (e: IllegalStateException) {
-                    if (reconfiguring.get() || !running.get()) {
+                    if (reconfiguring.get() || !running.get() || activeCodec !== codecRef.get()) {
                         Thread.sleep(5L)
                     } else {
                         Log.e(TAG, "Video decoder drain failed", e)
@@ -209,7 +209,7 @@ class VideoStreamDecoder(
                 hasOffset = true
             }
             var candidate = targetPtsUs + offsetUs
-            if (kotlin.math.abs(candidate - nowUs) > MAX_DRIFT_US) {
+            if (candidate > nowUs || kotlin.math.abs(candidate - nowUs) > MAX_DRIFT_US) {
                 offsetUs = nowUs - targetPtsUs
                 candidate = nowUs
             }

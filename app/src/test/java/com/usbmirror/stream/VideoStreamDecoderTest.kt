@@ -34,6 +34,10 @@ class VideoStreamDecoderTest {
         normalizer.reset()
         hostNowUs = 11_000_000L
         assertEquals(11_000_000L, normalizer.normalize(50_000L, isConfig = false))
+
+        // Lower-latency later frame tightens offset so PTS never exceeds host clock
+        hostNowUs = 11_010_000L // +10ms elapsed on host, +50ms on target PTS (initial frame had 40ms higher latency)
+        assertEquals(11_010_000L, normalizer.normalize(100_000L, isConfig = false))
     }
 
     @Test

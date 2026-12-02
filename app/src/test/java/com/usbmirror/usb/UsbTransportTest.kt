@@ -36,10 +36,14 @@ class UsbTransportTest {
 
     @Test
     fun computeReadRequestLengthAlignsToMaxPacketAndCapsAtBufferSize() {
+        assertEquals(0, UsbTransport.computeReadRequestLength(0, 512, 16_384))
+        assertEquals(0, UsbTransport.computeReadRequestLength(-5, 512, 16_384))
         assertEquals(512, UsbTransport.computeReadRequestLength(24, 512, 16_384))
         assertEquals(1024, UsbTransport.computeReadRequestLength(24, 1024, 16_384))
         assertEquals(4096, UsbTransport.computeReadRequestLength(4096, 512, 16_384))
         assertEquals(4096, UsbTransport.computeReadRequestLength(4096, 1024, 16_384))
+        assertEquals(8192, UsbTransport.computeReadRequestLength(8192, 512, 16_384))
+        assertEquals(8192, UsbTransport.computeReadRequestLength(8192, 1024, 16_384))
         assertEquals(4608, UsbTransport.computeReadRequestLength(4100, 512, 16_384))
         assertEquals(16_384, UsbTransport.computeReadRequestLength(16_384, 512, 16_384))
         assertEquals(16_384, UsbTransport.computeReadRequestLength(20_480, 512, 16_384))
@@ -190,6 +194,30 @@ class UsbTransportTest {
         try {
             stallTransport.readExact(24)
             fail("Expected stall IOException")
+        } catch (e: IOException) {
+            assertEquals("USB bulk read stalled (no data for 10ms)", e.message)
+        }
+
+        // Single ZLP (n == 0) followed by data succeeds; repeated ZLP storm respects idle timeout
+        val zlpCalls = AtomicInteger(0)
+        val zlpThenDataIo = FakeUsbIo(onBulkRead = { buffer, _, _ ->
+            if (zlpCalls.incrementAndGet() == 1) {
+                0
+            } else {
+                buffer[0] = 0x2A
+                1
+            }
+        })
+        val zlpTransport = UsbTransport(zlpThenDataIo) { true }
+        zlpTransport.setIdleReadTimeoutMs(500L)
+        assertArrayEquals(byteArrayOf(0x2A), zlpTransport.readExact(1))
+
+        val zlpStormIo = FakeUsbIo(onBulkRead = { _, _, _ -> 0 })
+        val zlpStormTransport = UsbTransport(zlpStormIo) { true }
+        zlpStormTransport.setIdleReadTimeoutMs(10L)
+        try {
+            zlpStormTransport.readExact(4)
+            fail("Expected stall IOException on ZLP storm")
         } catch (e: IOException) {
             assertEquals("USB bulk read stalled (no data for 10ms)", e.message)
         }

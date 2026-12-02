@@ -72,7 +72,7 @@ class UsbTransport internal constructor(
             val needed = length - filled
             val requestLen = computeReadRequestLength(needed, maxPacket, readBuffer.size)
             val n = io.bulkRead(readBuffer, requestLen, READ_POLL_TIMEOUT_MS)
-            if (n < 0) {
+            if (n <= 0) {
                 if (closed.get()) {
                     throw IOException("USB transport closed")
                 }
@@ -85,15 +85,15 @@ class UsbTransport internal constructor(
                 }
                 continue
             }
-            if (n == 0) continue
             idleSinceMs = System.currentTimeMillis()
 
-            val toCopy = minOf(n, needed)
+            val count = minOf(n, readBuffer.size)
+            val toCopy = minOf(count, needed)
             System.arraycopy(readBuffer, 0, result, filled, toCopy)
             filled += toCopy
 
-            if (n > toCopy) {
-                readCache = readBuffer.copyOfRange(toCopy, n)
+            if (count > toCopy) {
+                readCache = readBuffer.copyOfRange(toCopy, count)
                 readCachePos = 0
             }
         }
@@ -166,6 +166,7 @@ class UsbTransport internal constructor(
             maxPacketSize: Int,
             maxBufferSize: Int = BULK_READ_BUFFER_SIZE,
         ): Int {
+            if (needed <= 0) return 0
             val packet = maxOf(maxPacketSize, 1)
             val cap = maxOf(maxBufferSize, packet)
             val alignedNeeded = ((needed.toLong() + packet - 1L) / packet) * packet

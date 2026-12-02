@@ -239,6 +239,9 @@ class AdbClient(
 
     override fun close() {
         _authState.value = AuthState.DISCONNECTED
+        if (!connectDeferred.isCompleted) {
+            connectDeferred.completeExceptionally(IOException("ADB client closed"))
+        }
         outgoingPackets.close()
         streams.values.forEach { it.close() }
         streams.clear()

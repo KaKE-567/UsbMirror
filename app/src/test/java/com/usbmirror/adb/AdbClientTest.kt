@@ -1,12 +1,18 @@
 package com.usbmirror.adb
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class AdbClientTest {
 
@@ -163,6 +169,61 @@ class AdbClientTest {
             devFuture.get()
         } finally {
             client.close()
+            client.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun clientCloseUnblocksPendingOpenStreamWithoutHanging() = runBlocking<Unit> {
+        val hostIn = PipedInputStream(64 * 1024)
+        val devOut = PipedOutputStream(hostIn)
+        val devIn = PipedInputStream(64 * 1024)
+        val hostOut = PipedOutputStream(devIn)
+
+        val devTransport = PipedTransport(devIn, devOut)
+        val hostTransport = PipedTransport(hostIn, hostOut)
+
+        val openSeen = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        val devFuture = executor.submit {
+            fun readPacket(): AdbPacket {
+                val hdr = AdbPacket.parseHeader(devTransport.readExact(AdbPacket.HEADER_SIZE))
+                val payload = if (hdr.dataLength > 0) devTransport.readExact(hdr.dataLength) else AdbPacket.EMPTY_BYTES
+                return AdbPacket(hdr.command, hdr.arg0, hdr.arg1, payload)
+            }
+
+            readPacket() // CNXN
+            devTransport.writeAll(
+                AdbPacket(
+                    AdbPacket.CMD_CNXN,
+                    AdbPacket.VERSION,
+                    65536,
+                    "device::model=Test\u0000".toByteArray(),
+                ).toWireBytes()
+            )
+            readPacket() // OPEN (never answered with OKAY)
+            openSeen.countDown()
+        }
+
+        val client = AdbClient(hostTransport, AdbCrypto.generate())
+        try {
+            client.connect()
+            val pendingOpen = async {
+                client.openStream("localabstract:usbmirror_video")
+            }
+            assertTrue(openSeen.await(5, TimeUnit.SECONDS))
+            client.close()
+            withTimeout(5_000L) {
+                try {
+                    pendingOpen.await()
+                    fail("Expected IOException when AdbClient closed mid-openStream")
+                } catch (_: IOException) {
+                    // expected
+                }
+            }
+            devFuture.get()
+        } finally {
             client.close()
             executor.shutdownNow()
         }

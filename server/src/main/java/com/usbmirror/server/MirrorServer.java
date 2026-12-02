@@ -80,7 +80,10 @@ public final class MirrorServer {
                     try (LocalSocket client = audioServer.accept();
                          DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()))) {
                         new AudioStreamer(running).stream(out);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        if (running.get()) {
+                            t.printStackTrace(System.err);
+                        }
                     }
                 }, "audio-streamer");
                 audioThread.setDaemon(true);

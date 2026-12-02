@@ -106,6 +106,9 @@ class AdbStream internal constructor(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
+            if (!openDeferred.isCompleted) {
+                openDeferred.completeExceptionally(IOException("ADB stream $localId closed"))
+            }
             incomingChunks.close()
             writeReadyQueue.close()
             val rId = remoteId

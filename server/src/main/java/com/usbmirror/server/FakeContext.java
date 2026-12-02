@@ -83,9 +83,17 @@ public final class FakeContext extends ContextWrapper {
                     Field appInfoField = appBindDataClass.getDeclaredField("appInfo");
                     appInfoField.setAccessible(true);
                     appInfoField.set(bindData, appInfo);
+                    try {
+                        Field processNameField = appBindDataClass.getDeclaredField("processName");
+                        processNameField.setAccessible(true);
+                        processNameField.set(bindData, SHELL_PACKAGE);
+                    } catch (Throwable ignored) {
+                    }
                     mBoundAppField.set(activityThread, bindData);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                System.err.println("FakeContext: failed to set mBoundApplication: " + t.getMessage());
+                t.printStackTrace(System.err);
             }
 
             try {
@@ -178,6 +186,17 @@ public final class FakeContext extends ContextWrapper {
         return this;
     }
 
+    @Override
+    public Looper getMainLooper() {
+        return Looper.getMainLooper();
+    }
+
+    @SuppressLint("NewApi")
+    @Override
+    public Context createContext(ContextParams contextParams) {
+        return this;
+    }
+
     @SuppressLint("NewApi")
     @Override
     public ContextParams getParams() {
@@ -254,6 +273,17 @@ public final class FakeContext extends ContextWrapper {
         @SuppressLint("NewApi")
         @Override
         public Context createDeviceContext(int deviceId) {
+            return INSTANCE;
+        }
+
+        @Override
+        public Looper getMainLooper() {
+            return Looper.getMainLooper();
+        }
+
+        @SuppressLint("NewApi")
+        @Override
+        public Context createContext(ContextParams contextParams) {
             return INSTANCE;
         }
 
