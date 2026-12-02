@@ -26,6 +26,10 @@ class AdbStream internal constructor(
     private val writeReadyQueue = Channel<Unit>(capacity = Channel.UNLIMITED)
     private val closed = AtomicBoolean(false)
 
+    @Volatile
+    internal var closeCause: Throwable? = null
+        private set
+
     internal fun onOpenAck(assignedRemoteId: Int) {
         remoteId = assignedRemoteId
         openDeferred.complete(Unit)
@@ -41,10 +45,13 @@ class AdbStream internal constructor(
         }
     }
 
-    internal fun onRemoteClose() {
+    internal fun onRemoteClose(cause: Throwable? = null) {
         if (closed.compareAndSet(false, true)) {
+            closeCause = cause
             if (!openDeferred.isCompleted) {
-                openDeferred.completeExceptionally(IOException("ADB stream $localId closed before opening"))
+                openDeferred.completeExceptionally(
+                    cause ?: IOException("ADB stream $localId closed before opening")
+                )
             }
             incomingChunks.close()
             writeReadyQueue.close()
@@ -130,7 +137,14 @@ class AdbStream internal constructor(
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
             while (currentChunk == null || currentPos >= currentChunk!!.size) {
-                val next = kotlinx.coroutines.runBlocking { stream.readChunk() } ?: return -1
+                val next = kotlinx.coroutines.runBlocking { stream.readChunk() }
+                if (next == null) {
+                    val cause = stream.closeCause
+                    if (cause != null) {
+                        throw (cause as? IOException ?: IOException(cause.message ?: "ADB stream error", cause))
+                    }
+                    return -1
+                }
                 if (next.isNotEmpty()) {
                     currentChunk = next
                     currentPos = 0

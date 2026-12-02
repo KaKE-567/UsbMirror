@@ -1,12 +1,14 @@
 package com.usbmirror.mirror
 
 import android.content.Context
+import android.util.Log
 import android.view.Surface
 import com.usbmirror.adb.AdbClient
 import com.usbmirror.adb.AdbCrypto
 import com.usbmirror.adb.AdbSyncClient
 import com.usbmirror.stream.AudioStreamPlayer
 import com.usbmirror.stream.VideoStreamDecoder
+import com.usbmirror.usb.AdbUsbDeviceInfo
 import com.usbmirror.usb.UsbDeviceMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -14,7 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +40,8 @@ sealed interface MirrorSessionState {
 }
 
 /**
- * Coordinates the USB OTG -> ADB -> Server Push -> Video & Audio Decode lifecycle off the main thread.
+ * Coordinates USB OTG -> ADB -> Server Push -> Video & Audio Decode lifecycle off the main thread,
+ * with automatic reconnection if the target phone transiently re-enumerates USB.
  */
 class MirrorSessionController(
     private val appContext: Context,
@@ -53,148 +56,268 @@ class MirrorSessionController(
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
     private var activeJob: Job? = null
+
+    @Volatile
     private var activeClient: AdbClient? = null
+
+    @Volatile
     private var audioPlayer: AudioStreamPlayer? = null
+
+    @Volatile
+    private var userStopped = false
 
     fun start(deviceId: Int, surface: Surface, settings: MirrorSettings) {
         stop()
-        activeJob = scope.launch {
-            var client: AdbClient? = null
-            try {
-                _state.value = MirrorSessionState.Connecting("Opening USB ADB interface…")
-                val transport = usbMonitor.openTransport(deviceId)
-                val crypto = AdbCrypto.loadOrCreate(File(appContext.filesDir, "adb_keys"))
-                client = AdbClient(transport, crypto)
-                activeClient = client
+        userStopped = false
+        val initialInfo = usbMonitor.findDeviceInfo(deviceId)
 
-                val authWatcher = launch {
-                    client.authState.collectLatest { auth ->
-                        if (auth == AdbClient.AuthState.AWAITING_DEVICE_APPROVAL) {
-                            _state.value = MirrorSessionState.AwaitingRsaApproval
+        activeJob = scope.launch {
+            var currentDeviceId = deviceId
+            val vendorId = initialInfo?.vendorId ?: 0
+            val productId = initialInfo?.productId ?: 0
+            val serialNumber = initialInfo?.serialNumber
+            var attempts = 0
+
+            while (!userStopped) {
+                var hadVideoFrames = false
+                try {
+                    runSingleSession(
+                        deviceId = currentDeviceId,
+                        surface = surface,
+                        settings = settings,
+                        onFirstVideoPacket = { hadVideoFrames = true },
+                    )
+                    // Clean exit (e.g., server exited without error)
+                    if (!userStopped) {
+                        _state.value = MirrorSessionState.Error("Mirror session ended by target device.")
+                    }
+                    break
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Mirror session interrupted (attempt=${attempts + 1}): ${t.message}", t)
+                    if (userStopped) break
+
+                    // If we lost USB (e.g. target device re-enumerated USB gadget), wait briefly & auto-reconnect
+                    if (attempts < MAX_RECONNECT_ATTEMPTS && vendorId != 0 && surface.isValid) {
+                        attempts++
+                        _state.value = MirrorSessionState.Connecting("USB disconnected — reconnecting ($attempts/$MAX_RECONNECT_ATTEMPTS)…")
+                        val reattached = awaitMatchingDevice(
+                            preferredDeviceId = currentDeviceId,
+                            vendorId = vendorId,
+                            productId = productId,
+                            serialNumber = serialNumber,
+                        )
+                        if (reattached != null) {
+                            currentDeviceId = reattached.deviceId
+                            if (hadVideoFrames) {
+                                // Reset retry budget if stream was previously healthy
+                                attempts = 0
+                            }
+                            continue
+                        }
+                    }
+
+                    _state.value = MirrorSessionState.Error(
+                        t.message ?: "Mirroring stopped unexpectedly"
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitMatchingDevice(
+        preferredDeviceId: Int,
+        vendorId: Int,
+        productId: Int,
+        serialNumber: String?,
+    ): AdbUsbDeviceInfo? {
+        val deadlineMs = System.currentTimeMillis() + RECONNECT_DISCOVERY_TIMEOUT_MS
+        var permissionRequestedForId: Int? = null
+
+        while (System.currentTimeMillis() < deadlineMs && !userStopped) {
+            val match = usbMonitor.findMatchingDevice(
+                preferredDeviceId = preferredDeviceId,
+                vendorId = vendorId,
+                productId = productId,
+                serialNumber = serialNumber,
+            )
+            if (match != null) {
+                if (match.hasPermission) {
+                    Log.d(TAG, "Re-acquired matching USB device id=${match.deviceId}")
+                    return match
+                }
+                if (permissionRequestedForId != match.deviceId) {
+                    permissionRequestedForId = match.deviceId
+                    _state.value = MirrorSessionState.Connecting("Waiting for USB permission…")
+                    usbMonitor.requestPermission(match.deviceId)
+                }
+            }
+            delay(250L)
+        }
+        return null
+    }
+
+    private suspend fun runSingleSession(
+        deviceId: Int,
+        surface: Surface,
+        settings: MirrorSettings,
+        onFirstVideoPacket: () -> Unit,
+    ) = coroutineScope {
+        var client: AdbClient? = null
+        try {
+            _state.value = MirrorSessionState.Connecting("Opening USB ADB interface…")
+            val transport = usbMonitor.openTransport(deviceId)
+            val crypto = AdbCrypto.loadOrCreate(File(appContext.filesDir, "adb_keys"))
+            client = AdbClient(transport, crypto)
+            activeClient = client
+
+            val authWatcher = launch {
+                client.authState.collectLatest { auth ->
+                    if (auth == AdbClient.AuthState.AWAITING_DEVICE_APPROVAL) {
+                        _state.value = MirrorSessionState.AwaitingRsaApproval
+                    }
+                }
+            }
+
+            _state.value = MirrorSessionState.Connecting("Authenticating ADB session…")
+            client.connect()
+            authWatcher.cancel()
+
+            _state.value = MirrorSessionState.Connecting("Pushing capture server…")
+            appContext.assets.open(SERVER_ASSET_NAME).use { assetStream ->
+                AdbSyncClient.pushFile(
+                    client = client,
+                    source = assetStream,
+                    remotePath = REMOTE_SERVER_PATH,
+                )
+            }
+
+            _state.value = MirrorSessionState.Connecting("Starting mirror server…")
+            val serverCmd = buildString {
+                append("CLASSPATH=").append(REMOTE_SERVER_PATH)
+                append(" app_process / com.usbmirror.server.MirrorServer")
+                append(" --max-size=").append(settings.resolutionCap.maxPixels)
+                append(" --bit-rate=").append(settings.bitRateBps)
+                append(" --max-fps=").append(settings.maxFps)
+                append(" --codec=").append(settings.codec.cliArg)
+                append(" --audio=").append(settings.audioEnabled)
+            }
+            val shellStream = client.openStream("shell:$serverCmd")
+
+            val readyBuffer = StringBuilder()
+            val startWaitMs = System.currentTimeMillis()
+            while (System.currentTimeMillis() - startWaitMs < 8_000L) {
+                val chunk = shellStream.readChunk()
+                    ?: throw IOException("Mirror server exited before ready: $readyBuffer")
+                readyBuffer.append(chunk.toString(Charsets.UTF_8))
+                if (readyBuffer.contains("USBMIRROR_READY")) {
+                    break
+                }
+            }
+            if (!readyBuffer.contains("USBMIRROR_READY")) {
+                throw IOException("Timed out waiting for mirror server: $readyBuffer")
+            }
+
+            val serverLog = StringBuilder()
+            val shellDrainJob = launch {
+                while (true) {
+                    val chunk = shellStream.readChunk() ?: break
+                    val text = chunk.toString(Charsets.UTF_8)
+                    Log.d(TAG, "MirrorServer: $text")
+                    synchronized(serverLog) {
+                        if (serverLog.length < 4096) {
+                            serverLog.append(text)
                         }
                     }
                 }
+            }
 
-                _state.value = MirrorSessionState.Connecting("Authenticating ADB session…")
-                client.connect()
-                authWatcher.cancel()
+            delay(50L)
 
-                _state.value = MirrorSessionState.Connecting("Pushing capture server…")
-                appContext.assets.open(SERVER_ASSET_NAME).use { assetStream ->
-                    AdbSyncClient.pushFile(
-                        client = client,
-                        source = assetStream,
-                        remotePath = REMOTE_SERVER_PATH,
-                    )
-                }
+            var videoW = 1080
+            var videoH = 1920
+            var currentFps = 0
+            var audioStatus = if (settings.audioEnabled) {
+                AudioStreamPlayer.AudioStatus.CONNECTING
+            } else {
+                AudioStreamPlayer.AudioStatus.UNAVAILABLE
+            }
 
-                _state.value = MirrorSessionState.Connecting("Starting mirror server…")
-                val serverCmd = buildString {
-                    append("CLASSPATH=").append(REMOTE_SERVER_PATH)
-                    append(" app_process / com.usbmirror.server.MirrorServer")
-                    append(" --max-size=").append(settings.resolutionCap.maxPixels)
-                    append(" --bit-rate=").append(settings.bitRateBps)
-                    append(" --max-fps=").append(settings.maxFps)
-                    append(" --codec=").append(settings.codec.cliArg)
-                    append(" --audio=").append(settings.audioEnabled)
-                }
-                val shellStream = client.openStream("shell:$serverCmd")
-
-                // Wait for USBMIRROR_READY on server stdout
-                val readyBuffer = StringBuilder()
-                val startWaitMs = System.currentTimeMillis()
-                while (System.currentTimeMillis() - startWaitMs < 8_000L) {
-                    val chunk = shellStream.readChunk() ?: throw IOException("Mirror server exited before ready")
-                    readyBuffer.append(chunk.toString(Charsets.UTF_8))
-                    if (readyBuffer.contains("USBMIRROR_READY")) {
-                        break
-                    }
-                }
-                if (!readyBuffer.contains("USBMIRROR_READY")) {
-                    throw IOException("Timed out waiting for mirror server: $readyBuffer")
-                }
-
-                // Keep shellStream open and drain output for the duration of the session
-                val shellDrainJob = launch {
-                    while (true) {
-                        shellStream.readChunk() ?: break
-                    }
-                }
-
-                // Small settle delay for LocalServerSocket accept readiness
-                delay(50L)
-
-                var videoW = 1080
-                var videoH = 1920
-                var currentFps = 0
-                var audioStatus = if (settings.audioEnabled) {
-                    AudioStreamPlayer.AudioStatus.CONNECTING
-                } else {
-                    AudioStreamPlayer.AudioStatus.UNAVAILABLE
-                }
-
-                fun publishStreaming() {
-                    _state.value = MirrorSessionState.Streaming(
-                        width = videoW,
-                        height = videoH,
-                        fps = currentFps,
-                        audioStatus = audioStatus,
-                    )
-                }
-
-                val videoStream = client.openStream("localabstract:usbmirror_video")
-                val audioStream = if (settings.audioEnabled) {
-                    runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull()
-                } else {
-                    null
-                }
-
-                val decoder = VideoStreamDecoder(
-                    mimeType = settings.codec.mimeType,
-                    surface = surface,
-                    onResolutionChanged = { w, h ->
-                        videoW = w
-                        videoH = h
-                        publishStreaming()
-                    },
-                    onFpsUpdated = { fps ->
-                        currentFps = fps
-                        publishStreaming()
-                    },
+            fun publishStreaming() {
+                _state.value = MirrorSessionState.Streaming(
+                    width = videoW,
+                    height = videoH,
+                    fps = currentFps,
+                    audioStatus = audioStatus,
                 )
+            }
 
-                val player = AudioStreamPlayer { status ->
-                    audioStatus = status
+            val videoStream = client.openStream("localabstract:usbmirror_video")
+            val audioStream = if (settings.audioEnabled) {
+                runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull()
+            } else {
+                null
+            }
+
+            val decoder = VideoStreamDecoder(
+                mimeType = settings.codec.mimeType,
+                surface = surface,
+                onResolutionChanged = { w, h ->
+                    videoW = w
+                    videoH = h
+                    onFirstVideoPacket()
                     publishStreaming()
-                }.also {
-                    it.setMuted(_isMuted.value)
-                    audioPlayer = it
-                }
+                },
+                onFpsUpdated = { fps ->
+                    currentFps = fps
+                    publishStreaming()
+                },
+            )
 
-                val videoTask = async(Dispatchers.IO) {
-                    videoStream.asBlockingInputStream().use { decoder.run(it) }
-                }
-                val audioTask = if (audioStream != null) {
-                    async(Dispatchers.IO) {
+            val player = AudioStreamPlayer { status ->
+                audioStatus = status
+                publishStreaming()
+            }.also {
+                it.setMuted(_isMuted.value)
+                audioPlayer = it
+            }
+
+            val videoTask = async {
+                videoStream.asBlockingInputStream().use { decoder.run(it) }
+            }
+            val audioTask = if (audioStream != null) {
+                async {
+                    try {
                         audioStream.asBlockingInputStream().use { player.run(it) }
+                    } catch (t: Throwable) {
+                        // Never allow audio failure to abort the video stream
+                        Log.w(TAG, "Audio stream stopped: ${t.message}", t)
+                        audioStatus = AudioStreamPlayer.AudioStatus.UNAVAILABLE
+                        publishStreaming()
                     }
-                } else {
-                    null
                 }
+            } else {
+                null
+            }
 
-                listOfNotNull(videoTask, audioTask).awaitAll()
+            try {
+                videoTask.await()
+            } finally {
+                audioTask?.cancel()
                 shellDrainJob.cancel()
                 runCatching { shellStream.closeAsync() }
-                _state.value = MirrorSessionState.Idle
-            } catch (_: CancellationException) {
-                _state.value = MirrorSessionState.Idle
-            } catch (t: Throwable) {
-                _state.value = MirrorSessionState.Error(t.message ?: "Mirroring stopped unexpectedly")
-            } finally {
-                audioPlayer = null
-                activeClient = null
-                runCatching { client?.close() }
             }
+
+            val extraLog = synchronized(serverLog) { serverLog.toString().trim() }
+            if (extraLog.isNotEmpty()) {
+                Log.i(TAG, "Server exited with output: $extraLog")
+            }
+        } finally {
+            audioPlayer = null
+            activeClient = null
+            runCatching { client?.close() }
         }
     }
 
@@ -205,6 +328,7 @@ class MirrorSessionController(
     }
 
     fun stop() {
+        userStopped = true
         activeJob?.cancel()
         activeJob = null
         runCatching { activeClient?.close() }
@@ -214,7 +338,10 @@ class MirrorSessionController(
     }
 
     companion object {
+        private const val TAG = "UsbMirror"
         private const val SERVER_ASSET_NAME = "mirror-server.jar"
         private const val REMOTE_SERVER_PATH = "/data/local/tmp/mirror-server.jar"
+        private const val MAX_RECONNECT_ATTEMPTS = 4
+        private const val RECONNECT_DISCOVERY_TIMEOUT_MS = 8_000L
     }
 }

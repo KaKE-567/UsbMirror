@@ -23,6 +23,7 @@ data class AdbUsbDeviceInfo(
     val vendorId: Int,
     val productId: Int,
     val hasPermission: Boolean,
+    val serialNumber: String? = null,
 )
 
 /**
@@ -100,6 +101,8 @@ class UsbDeviceMonitor(
         _devices.value = manager.deviceList.values
             .filter { UsbTransport.findAdbInterface(it) != null }
             .map { dev ->
+                val granted = manager.hasPermission(dev)
+                val serial = if (granted) runCatching { dev.serialNumber }.getOrNull() else null
                 AdbUsbDeviceInfo(
                     deviceId = dev.deviceId,
                     deviceName = dev.deviceName,
@@ -107,10 +110,33 @@ class UsbDeviceMonitor(
                     manufacturerName = dev.manufacturerName?.takeIf { it.isNotBlank() } ?: "USB ADB",
                     vendorId = dev.vendorId,
                     productId = dev.productId,
-                    hasPermission = manager.hasPermission(dev),
+                    hasPermission = granted,
+                    serialNumber = serial,
                 )
             }
             .sortedBy { it.deviceId }
+    }
+
+    fun findDeviceInfo(deviceId: Int): AdbUsbDeviceInfo? {
+        refresh()
+        return _devices.value.firstOrNull { it.deviceId == deviceId }
+    }
+
+    fun findMatchingDevice(
+        preferredDeviceId: Int,
+        vendorId: Int,
+        productId: Int,
+        serialNumber: String?,
+    ): AdbUsbDeviceInfo? {
+        refresh()
+        val list = _devices.value
+        list.firstOrNull { it.deviceId == preferredDeviceId }?.let { return it }
+        if (!serialNumber.isNullOrBlank()) {
+            list.firstOrNull {
+                it.vendorId == vendorId && it.productId == productId && it.serialNumber == serialNumber
+            }?.let { return it }
+        }
+        return list.firstOrNull { it.vendorId == vendorId && it.productId == productId }
     }
 
     fun findDevice(deviceId: Int): UsbDevice? =

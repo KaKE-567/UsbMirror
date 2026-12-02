@@ -50,6 +50,15 @@ class StreamProtocolTest {
         assertEquals(2400 to 1080, p2.parseResolution())
     }
 
+    @Test
+    fun buildsStandardAacLcAudioSpecificConfig() {
+        // 48000 Hz (index 3), stereo (2 channels), AAC-LC (objectType 2): 0x11 0x90
+        assertArrayEquals(
+            byteArrayOf(0x11, 0x90.toByte()),
+            AudioStreamPlayer.buildAacLcConfig(48_000, 2),
+        )
+    }
+
     @Test(expected = IOException::class)
     fun rejectsMismatchedStreamMagic() {
         val baos = ByteArrayOutputStream()

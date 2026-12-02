@@ -163,18 +163,28 @@ class AdbClient(
                     }
                     AdbPacket.CMD_CLSE -> {
                         val stream = streams.remove(header.arg1)
-                        stream?.onRemoteClose()
+                        if (stream != null) {
+                            stream.onRemoteClose()
+                            runCatching {
+                                sendPacket(
+                                    AdbPacket(
+                                        command = AdbPacket.CMD_CLSE,
+                                        arg0 = stream.localId,
+                                        arg1 = header.arg0,
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
         } catch (t: Throwable) {
             _authState.value = AuthState.DISCONNECTED
+            val err = if (t is IOException) t else IOException("ADB connection failed", t)
             if (!connectDeferred.isCompleted) {
-                connectDeferred.completeExceptionally(
-                    if (t is IOException) t else IOException("ADB connection failed", t)
-                )
+                connectDeferred.completeExceptionally(err)
             }
-            streams.values.forEach { it.onRemoteClose() }
+            streams.values.forEach { it.onRemoteClose(err) }
             streams.clear()
         }
     }
