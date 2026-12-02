@@ -6,7 +6,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.io.PipedInputStream
@@ -211,18 +210,12 @@ class AdbClientTest {
         try {
             client.connect()
             val pendingOpen = async(Dispatchers.IO) {
-                client.openStream("localabstract:usbmirror_video")
+                runCatching { client.openStream("localabstract:usbmirror_video") }
             }
             assertTrue(openSeen.await(5, TimeUnit.SECONDS))
             client.close()
-            withTimeout(5_000L) {
-                try {
-                    pendingOpen.await()
-                    fail("Expected IOException when AdbClient closed mid-openStream")
-                } catch (_: IOException) {
-                    // expected
-                }
-            }
+            val openResult = withTimeout(5_000L) { pendingOpen.await() }
+            assertTrue(openResult.exceptionOrNull() is IOException)
             devFuture.get()
         } finally {
             client.close()
