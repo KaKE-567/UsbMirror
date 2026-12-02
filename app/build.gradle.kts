@@ -14,7 +14,7 @@ plugins {
 
 android {
     namespace = "com.usbmirror"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.usbmirror"
