@@ -172,7 +172,9 @@ public final class AudioStreamer {
                 Method setPreset = AudioAttributes.Builder.class
                         .getMethod("setInternalCapturePreset", int.class);
                 setPreset.invoke(attrBuilder, MediaRecorder.AudioSource.REMOTE_SUBMIX);
-                builder.setAudioAttributes(attrBuilder.build());
+                Method setAttrs = AudioRecord.Builder.class
+                        .getMethod("setAudioAttributes", AudioAttributes.class);
+                setAttrs.invoke(builder, attrBuilder.build());
             } catch (Throwable t) {
                 builder.setAudioSource(MediaRecorder.AudioSource.REMOTE_SUBMIX);
             }
