@@ -116,12 +116,11 @@ class AdbClient(
     private suspend fun writeLoop() {
         try {
             for (packet in outgoingPackets) {
-                val wireBytes = if (packet.payload.isEmpty()) {
-                    packet.toHeaderBytes()
-                } else {
-                    packet.toWireBytes()
+                // FunctionFS adbd expects the 24-byte amessage header and payload as separate bulk transfers
+                transport.writeAll(packet.toHeaderBytes())
+                if (packet.payload.isNotEmpty()) {
+                    transport.writeAll(packet.payload)
                 }
-                transport.writeAll(wireBytes)
             }
         } catch (t: Throwable) {
             failConnection(t)

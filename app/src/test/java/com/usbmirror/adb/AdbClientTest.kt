@@ -20,6 +20,8 @@ class AdbClientTest {
         private val input: PipedInputStream,
         private val output: PipedOutputStream,
     ) : AdbByteTransport {
+        val writeSizes = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
         override fun readExact(length: Int): ByteArray {
             val buf = ByteArray(length)
             var off = 0
@@ -32,6 +34,7 @@ class AdbClientTest {
         }
 
         override fun writeAll(bytes: ByteArray) {
+            writeSizes.add(bytes.size)
             output.write(bytes)
             output.flush()
         }
@@ -268,6 +271,11 @@ class AdbClientTest {
             val text = stream.asBlockingInputStream().bufferedReader().use { it.readText() }
             assertEquals("part1-part2", text)
             devFuture.get()
+            // CNXN (24B hdr + 16B banner), OPEN (24B hdr + 29B dest), OKAYs (24B hdr each)
+            assertEquals(AdbPacket.HEADER_SIZE, hostTransport.writeSizes[0])
+            assertEquals("host::usbmirror\u0000".length, hostTransport.writeSizes[1])
+            assertEquals(AdbPacket.HEADER_SIZE, hostTransport.writeSizes[2])
+            assertEquals("localabstract:usbmirror_video\u0000".length, hostTransport.writeSizes[3])
         } finally {
             client.close()
             executor.shutdownNow()
