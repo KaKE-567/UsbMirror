@@ -270,15 +270,13 @@ class MirrorSessionController(
                 )
             }
 
-            val videoOpenDeferred = async { client.openStream("localabstract:usbmirror_video") }
-            val audioOpenDeferred = if (settings.audioEnabled) {
-                async { runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull() }
+            val videoStream = client.openStream("localabstract:usbmirror_video")
+            transport.setIdleReadTimeoutMs(STREAM_IDLE_READ_TIMEOUT_MS)
+            val audioStream = if (settings.audioEnabled) {
+                runCatching { client.openStream("localabstract:usbmirror_audio") }.getOrNull()
             } else {
                 null
             }
-            val videoStream = videoOpenDeferred.await()
-            transport.setIdleReadTimeoutMs(STREAM_IDLE_READ_TIMEOUT_MS)
-            val audioStream = audioOpenDeferred?.await()
 
             val decoder = VideoStreamDecoder(
                 mimeType = settings.codec.mimeType,
@@ -286,13 +284,13 @@ class MirrorSessionController(
                 onResolutionChanged = { w, h ->
                     videoW = w
                     videoH = h
-                    onFirstVideoPacket()
                     publishStreaming()
                 },
                 onFpsUpdated = { fps ->
                     currentFps = fps
                     publishStreaming()
                 },
+                onFirstFrameDecoded = onFirstVideoPacket,
             )
 
             val player = AudioStreamPlayer { status ->
@@ -363,7 +361,7 @@ class MirrorSessionController(
         private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val RECONNECT_DISCOVERY_TIMEOUT_MS = 10_000L
         private const val RECONNECT_PERMISSION_GRACE_MS = 20_000L
-        private const val RECONNECT_SETTLE_DELAY_MS = 500L
+        private const val RECONNECT_SETTLE_DELAY_MS = 650L
         private const val RECONNECT_PREFER_NEW_ID_MS = 2_500L
         private const val STREAM_IDLE_READ_TIMEOUT_MS = 5_000L
     }

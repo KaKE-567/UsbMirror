@@ -101,9 +101,21 @@ class UsbTransport internal constructor(
     }
 
     override fun writeAll(bytes: ByteArray) {
+        writeChunked(bytes, checkClosedBeforeStart = true)
+    }
+
+    override fun writeFrame(header: ByteArray, payload: ByteArray) {
+        writeChunked(header, checkClosedBeforeStart = true)
+        if (payload.isNotEmpty()) {
+            // Once the 24-byte ADB header is on the wire, finish the payload unless the USB handle itself fails
+            writeChunked(payload, checkClosedBeforeStart = false)
+        }
+    }
+
+    private fun writeChunked(bytes: ByteArray, checkClosedBeforeStart: Boolean) {
         var offset = 0
         while (offset < bytes.size) {
-            if (closed.get()) {
+            if (checkClosedBeforeStart && closed.get()) {
                 throw IOException("USB transport closed")
             }
             val chunkLen = minOf(bytes.size - offset, MAX_BULK_WRITE)

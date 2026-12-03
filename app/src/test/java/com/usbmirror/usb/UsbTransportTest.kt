@@ -239,4 +239,20 @@ class UsbTransportTest {
             // expected
         }
     }
+
+    @Test
+    fun writeFrameCompletesPayloadAfterHeaderEvenIfCloseRequestedMidFrame() {
+        lateinit var transport: UsbTransport
+        val writeCount = AtomicInteger(0)
+        val io = FakeUsbIo(onBulkWrite = { _, _, len, _ ->
+            if (writeCount.incrementAndGet() == 1) {
+                transport.close()
+            }
+            len
+        })
+        transport = UsbTransport(io) { true }
+
+        transport.writeFrame(ByteArray(24), ByteArray(16))
+        assertEquals(listOf(24, 16), io.writeChunks)
+    }
 }

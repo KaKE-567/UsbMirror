@@ -21,6 +21,12 @@ import java.util.concurrent.atomic.AtomicInteger
 interface AdbByteTransport : AutoCloseable {
     fun readExact(length: Int): ByteArray
     fun writeAll(bytes: ByteArray)
+    fun writeFrame(header: ByteArray, payload: ByteArray) {
+        writeAll(header)
+        if (payload.isNotEmpty()) {
+            writeAll(payload)
+        }
+    }
 }
 
 /**
@@ -117,10 +123,7 @@ class AdbClient(
         try {
             for (packet in outgoingPackets) {
                 // FunctionFS adbd expects the 24-byte amessage header and payload as separate bulk transfers
-                transport.writeAll(packet.toHeaderBytes())
-                if (packet.payload.isNotEmpty()) {
-                    transport.writeAll(packet.payload)
-                }
+                transport.writeFrame(packet.toHeaderBytes(), packet.payload)
             }
         } catch (t: Throwable) {
             failConnection(t)

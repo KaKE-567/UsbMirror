@@ -23,6 +23,7 @@ class VideoStreamDecoder(
     private val surface: Surface,
     private val onResolutionChanged: (width: Int, height: Int) -> Unit,
     private val onFpsUpdated: (fps: Int) -> Unit,
+    private val onFirstFrameDecoded: () -> Unit = {},
 ) {
     fun run(rawStream: InputStream) {
         val input = DataInputStream(BufferedInputStream(rawStream, 16 * 1024))
@@ -45,6 +46,7 @@ class VideoStreamDecoder(
             val info = MediaCodec.BufferInfo()
             var frameCount = 0
             var windowCount = 0
+            var notifiedFirstFrame = false
             var windowStartMs = System.currentTimeMillis()
             while (running.get()) {
                 val activeCodec = codecRef.get()
@@ -65,8 +67,12 @@ class VideoStreamDecoder(
                                 break
                             }
                         }
-                        activeCodec.releaseOutputBuffer(outIndex, System.nanoTime())
+                        activeCodec.releaseOutputBuffer(outIndex, true)
                         frameCount++
+                        if (!notifiedFirstFrame) {
+                            notifiedFirstFrame = true
+                            onFirstFrameDecoded()
+                        }
                     }
                     val now = System.currentTimeMillis()
                     if (now - windowStartMs >= 1000L) {
@@ -236,32 +242,44 @@ class VideoStreamDecoder(
     }
 
     private fun createAndStartDecoder(width: Int, height: Int): MediaCodec {
-        val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
-            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-            runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
-            }
-        }
-        var decoder = MediaCodec.createDecoderByType(mimeType)
-        try {
-            decoder.configure(format, surface, null, 0)
-        } catch (_: Throwable) {
-            runCatching { decoder.release() }
-            decoder = MediaCodec.createDecoderByType(mimeType)
-            // Some decoders reject extreme KEY_OPERATING_RATE; fall back to standard low-latency format
-            val fallback = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+        val candidates = listOf(
+            MediaFormat.createVideoFormat(mimeType, width, height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+                runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 240) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+                }
+            },
+            MediaFormat.createVideoFormat(mimeType, width, height).apply {
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
                 runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                 }
+            },
+            MediaFormat.createVideoFormat(mimeType, width, height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+            },
+        )
+
+        var lastError: Throwable? = null
+        for ((idx, format) in candidates.withIndex()) {
+            val decoder = MediaCodec.createDecoderByType(mimeType)
+            try {
+                decoder.configure(format, surface, null, 0)
+                decoder.start()
+                if (idx > 0) {
+                    Log.w(TAG, "Video decoder started using fallback profile #$idx for ${width}x$height")
+                }
+                return decoder
+            } catch (t: Throwable) {
+                lastError = t
+                Log.w(TAG, "Video decoder profile #$idx failed (${width}x$height): ${t.message}")
+                releaseCodecSafely(decoder)
             }
-            decoder.configure(fallback, surface, null, 0)
         }
-        decoder.start()
-        return decoder
+        throw IOException("Failed to start $mimeType decoder (${width}x$height): ${lastError?.message}", lastError)
     }
 
     private fun releaseCodecSafely(decoder: MediaCodec?) {
