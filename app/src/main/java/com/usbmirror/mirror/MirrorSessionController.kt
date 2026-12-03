@@ -211,11 +211,24 @@ class MirrorSessionController(
             }
 
             _state.value = MirrorSessionState.Connecting("Starting mirror server…")
+            val requestedMax = settings.resolutionCap.maxPixels
+            val hwPortraitCap = VideoStreamDecoder.maxHardwareSupportedPortraitSize(settings.codec.mimeType)
+            val effectiveMaxSize = when {
+                requestedMax == 0 && hwPortraitCap != null -> hwPortraitCap
+                requestedMax > 0 && hwPortraitCap != null -> minOf(requestedMax, hwPortraitCap)
+                else -> requestedMax
+            }
+            if (effectiveMaxSize != requestedMax) {
+                Log.i(
+                    TAG,
+                    "Clamping server max-size from $requestedMax to $effectiveMaxSize for host hardware decoder",
+                )
+            }
             val serverCmd = buildString {
                 append("pkill -f '[c]om.usbmirror.server.MirrorServer' >/dev/null 2>&1 || true; ")
                 append("CLASSPATH=").append(REMOTE_SERVER_PATH)
                 append(" exec app_process / com.usbmirror\"\".server.MirrorServer")
-                append(" --max-size=").append(settings.resolutionCap.maxPixels)
+                append(" --max-size=").append(effectiveMaxSize)
                 append(" --bit-rate=").append(settings.bitRateBps)
                 append(" --max-fps=").append(settings.maxFps)
                 append(" --codec=").append(settings.codec.cliArg)

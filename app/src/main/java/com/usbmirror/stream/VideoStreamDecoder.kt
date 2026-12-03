@@ -1,6 +1,8 @@
 package com.usbmirror.stream
 
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
@@ -242,44 +244,113 @@ class VideoStreamDecoder(
     }
 
     private fun createAndStartDecoder(width: Int, height: Int): MediaCodec {
-        val candidates = listOf(
-            MediaFormat.createVideoFormat(mimeType, width, height).apply {
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
-                runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 240) }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
-                }
-            },
-            MediaFormat.createVideoFormat(mimeType, width, height).apply {
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
-                runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
-                }
-            },
-            MediaFormat.createVideoFormat(mimeType, width, height).apply {
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
-            },
-        )
+        if (!surface.isValid) {
+            throw IOException("Display surface is invalid before configuring $mimeType decoder (${width}x$height)")
+        }
 
-        var lastError: Throwable? = null
-        for ((idx, format) in candidates.withIndex()) {
-            val decoder = MediaCodec.createDecoderByType(mimeType)
-            try {
-                decoder.configure(format, surface, null, 0)
-                decoder.start()
-                if (idx > 0) {
-                    Log.w(TAG, "Video decoder started using fallback profile #$idx for ${width}x$height")
-                }
-                return decoder
-            } catch (t: Throwable) {
-                lastError = t
-                Log.w(TAG, "Video decoder profile #$idx failed (${width}x$height): ${t.message}")
-                releaseCodecSafely(decoder)
+        val fullLowLatency = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+            runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 240) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
             }
         }
-        throw IOException("Failed to start $mimeType decoder (${width}x$height): ${lastError?.message}", lastError)
+        val basicLowLatency = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+            }
+        }
+        val maxInputOnly = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 * 1024 * 1024, width * height))
+        }
+        val minimal = MediaFormat.createVideoFormat(mimeType, width, height)
+
+        val hwFormats = listOf(fullLowLatency, basicLowLatency, maxInputOnly, minimal)
+        val swFormats = listOf(maxInputOnly, minimal)
+
+        val codecCandidates = buildDecoderCandidates(mimeType, width, height)
+        var lastError: Throwable? = null
+
+        for ((codecName, isSoftware) in codecCandidates) {
+            val formats = if (isSoftware) swFormats else hwFormats
+            for ((fmtIdx, format) in formats.withIndex()) {
+                val decoder = try {
+                    if (codecName == null) {
+                        MediaCodec.createDecoderByType(mimeType)
+                    } else {
+                        MediaCodec.createByCodecName(codecName)
+                    }
+                } catch (t: Throwable) {
+                    lastError = t
+                    Log.w(TAG, "Failed to instantiate decoder ${codecName ?: "default"}: ${describeError(t)}")
+                    break
+                }
+                try {
+                    decoder.configure(format, surface, null, 0)
+                    decoder.start()
+                    if (fmtIdx > 0 || isSoftware || codecName != null) {
+                        Log.i(
+                            TAG,
+                            "Started decoder ${codecName ?: "default"} (sw=$isSoftware, profile=#$fmtIdx) for ${width}x$height",
+                        )
+                    }
+                    return decoder
+                } catch (t: Throwable) {
+                    lastError = t
+                    Log.w(
+                        TAG,
+                        "Decoder ${codecName ?: "default"} profile #$fmtIdx failed (${width}x$height): ${describeError(t)}",
+                    )
+                    releaseCodecSafely(decoder)
+                }
+            }
+        }
+
+        throw IOException(
+            "Failed to start $mimeType decoder (${width}x$height): ${describeError(lastError)}",
+            lastError,
+        )
+    }
+
+    private fun buildDecoderCandidates(
+        mimeType: String,
+        width: Int,
+        height: Int,
+    ): List<Pair<String?, Boolean>> {
+        val hwSupported = mutableListOf<Pair<String?, Boolean>>()
+        val hwFallback = mutableListOf<Pair<String?, Boolean>>()
+        val swDecoders = mutableListOf<Pair<String?, Boolean>>()
+
+        runCatching {
+            val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            for (info in infos) {
+                if (info.isEncoder || !info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }) {
+                    continue
+                }
+                val isSw = isSoftwareCodec(info)
+                val supported = runCatching {
+                    info.getCapabilitiesForType(mimeType)?.videoCapabilities?.isSizeSupported(width, height) == true
+                }.getOrDefault(false)
+                val entry = info.name to isSw
+                when {
+                    isSw -> swDecoders.add(entry)
+                    supported -> hwSupported.add(entry)
+                    else -> hwFallback.add(entry)
+                }
+            }
+        }
+
+        val ordered = mutableListOf<Pair<String?, Boolean>>()
+        ordered.addAll(hwSupported)
+        if (hwSupported.isEmpty()) {
+            ordered.add(null to false)
+        }
+        ordered.addAll(hwFallback)
+        ordered.addAll(swDecoders)
+        return ordered.distinctBy { it.first }
     }
 
     private fun releaseCodecSafely(decoder: MediaCodec?) {
@@ -295,5 +366,55 @@ class VideoStreamDecoder(
             configuredWithCsd: Boolean,
             packet: StreamPacket,
         ): Boolean = configuredWithCsd || packet.isConfig || packet.isKeyFrame
+
+        internal fun isSoftwareCodecName(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.startsWith("omx.google.") ||
+                lower.startsWith("c2.android.") ||
+                ".sw." in lower
+        }
+
+        private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (info.isSoftwareOnly) return true
+            }
+            return isSoftwareCodecName(info.name)
+        }
+
+        internal fun alignDown16(value: Int): Int = (value and 15.inv()).coerceAtLeast(720)
+
+        /**
+         * Returns the highest safe portrait dimension supported by hardware decoders for [mimeType]
+         * if a common 1080x2400 native portrait phone exceeds hardware bounds; returns null when
+         * hardware decoders already report support for 1080x2400.
+         */
+        fun maxHardwareSupportedPortraitSize(mimeType: String): Int? = runCatching {
+            val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            var bestCap = 0
+            for (info in infos) {
+                if (info.isEncoder || isSoftwareCodec(info)) continue
+                if (!info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }) continue
+                val videoCaps = info.getCapabilitiesForType(mimeType)?.videoCapabilities ?: continue
+                if (videoCaps.isSizeSupported(1080, 2400)) {
+                    return@runCatching null
+                }
+                val upperH = videoCaps.supportedHeights.upper
+                if (upperH > bestCap) {
+                    bestCap = upperH
+                }
+            }
+            if (bestCap in 720 until 2400) alignDown16(bestCap) else null
+        }.getOrNull()
+
+        internal fun describeError(t: Throwable?): String {
+            if (t == null) return "unknown error"
+            if (t is MediaCodec.CodecException) {
+                val diag = t.diagnosticInfo
+                val msg = t.message?.takeIf { it.isNotBlank() }
+                return listOfNotNull(msg, diag.takeIf { it.isNotBlank() }).joinToString(" | ")
+                    .ifEmpty { "CodecException(errorCode=${t.errorCode})" }
+            }
+            return t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        }
     }
 }
